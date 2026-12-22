@@ -303,15 +303,56 @@ git ignored).
 4. The adapter reuses the MT5 client that already ships in this repository
    (`metatrader_client`) - it does not re-implement the connection.
 
-### The two hard guards
+### The hard guards
 
 | guard | rule |
 |-------|------|
-| demo account | on start the adapter reads the account info; `trade_mode` must be `1` (demo). Real (`0`) and contest (`2`) accounts are **refused** - the adapter does not start. |
+| demo account | on start the adapter reads the account info. The account must be a demo account: `trade_mode == 1`, or `trade_mode == 0` **on a demo server** (the MetaQuotes-Demo server reports `ACCOUNT_TRADE_MODE_REAL` (0) for its demo accounts - see below). Contest (`2`) and real accounts on a normal server are **refused**. |
+| same account | the login of the connected account must match the login the credentials belong to. A terminal that is already logged into another account is refused. |
 | live double confirmation | `live = true` additionally requires `i_understand_live_risk = true` **in the config file**. One without the other refuses to start. |
 
 Plus the **demo gate** (§8): a demo environment may only start after the
 dry-run history satisfies the configured thresholds.
+
+#### Demo accounts on MetaQuotes-Demo
+
+The `trade_mode` of an account is not enough to tell a demo account from a
+real one: MetaQuotes-Demo reports `ACCOUNT_TRADE_MODE_REAL` (0) for its demo
+accounts, while `ACCOUNT_TRADE_MODE_DEMO` (1) is what a broker demo reports.
+The adapter therefore accepts an account when `trade_mode == 1` **or** when
+the server name contains "demo", and refuses everything else (a real account
+on a normal server, and every contest account).
+
+#### Filling mode
+
+`ORDER_FILLING_*` are *order* enum values - `ORDER_FILLING_FOK` is **0** - and
+must never be used in a bit test. The modes a symbol supports are reported by
+`symbol_info().filling_mode` as a `SYMBOL_FILLING_*` bit mask (FOK = 1,
+IOC = 2, RETURN = 4). The adapter prefers FOK, downgrades to RETURN / IOC
+when the broker rejects the mode with retcode 10030, and writes the mode that
+was finally used into the structured log (`execution.response.filling`). The
+EURUSD symbol of the MetaQuotes-Demo account supports **FOK only**
+(`filling_mode = 1`).
+
+#### AutoTrading
+
+The terminal refuses to execute orders while *Algo Trading* is off
+(retcode `10027`). The Python API cannot switch it on, so the adapter stops
+with a readable message ("open the terminal, click the Algo Trading button")
+instead of retrying - a retry would only produce the same error.
+
+#### Closing positions
+
+```bash
+PYTHONPATH=src python -m quant_cross close --config config.demo.toml
+```
+
+The command lists the open positions of this bot (filtered by the configured
+`magic`), closes each one with an opposite `TRADE_ACTION_DEAL` and prints the
+positions before and after. It exits non-zero when a position is still open,
+so "the close was sent" can never be mistaken for "the position is closed".
+Closing reduces risk, so the dry-run evidence gate does not block it - the
+demo account guard and the live acknowledgement still do.
 
 ---
 

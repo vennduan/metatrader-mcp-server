@@ -92,15 +92,17 @@ def test_sizing_rejects_volume_below_minimum():
 
 # ---------------------------------------------------------------------- mt5
 class FakeAccount:
-    def __init__(self, trade_mode: int = 1):
+    def __init__(self, trade_mode: int = 1, server: str = "Demo-Server", login: int = 12345):
         self._trade_mode = trade_mode
+        self._server = server
+        self._login = login
 
     def get_account_info(self) -> Dict[str, Any]:
         return {
-            "login": 12345,
+            "login": self._login,
             "trade_mode": self._trade_mode,
             "equity": 10000.0,
-            "server": "Demo-Server",
+            "server": self._server,
         }
 
     def get_equity(self) -> float:
@@ -108,8 +110,8 @@ class FakeAccount:
 
 
 class FakeClient:
-    def __init__(self, trade_mode: int = 1):
-        self.account = FakeAccount(trade_mode)
+    def __init__(self, trade_mode: int = 1, server: str = "Demo-Server", login: int = 12345):
+        self.account = FakeAccount(trade_mode, server, login)
         self.connected = False
         self.disconnected = False
 
@@ -131,7 +133,7 @@ def test_mt5_adapter_refuses_a_real_account(config_dict):
     config = _mt5_config(config_dict)
     adapter = MT5ExecutionAdapter(
         config=config,
-        client_factory=lambda cfg: FakeClient(trade_mode=0),
+        client_factory=lambda cfg: FakeClient(trade_mode=0, server="Real-Server"),
         order_sender=lambda adapter, intent: {"success": True, "message": "ok"},
     )
     with pytest.raises(ExecutionGuardError) as excinfo:
@@ -139,11 +141,38 @@ def test_mt5_adapter_refuses_a_real_account(config_dict):
     assert "not a demo account" in str(excinfo.value)
 
 
+def test_mt5_adapter_allows_the_metaquotes_demo_account(config_dict, monkeypatch):
+    # MetaQuotes-Demo reports trade_mode 0 (ACCOUNT_TRADE_MODE_REAL) for its
+    # demo accounts, so the server name decides
+    monkeypatch.delenv("LOGIN", raising=False)
+    config = _mt5_config(config_dict)
+    adapter = MT5ExecutionAdapter(
+        config=config,
+        client_factory=lambda cfg: FakeClient(trade_mode=0, server="MetaQuotes-Demo"),
+        order_sender=lambda adapter, intent: {"success": True, "message": "ok"},
+    )
+    adapter.start()
+    adapter.stop()
+
+
+def test_mt5_adapter_refuses_an_account_other_than_the_configured_one(config_dict, monkeypatch):
+    monkeypatch.setenv("LOGIN", "999")
+    config = _mt5_config(config_dict)
+    adapter = MT5ExecutionAdapter(
+        config=config,
+        client_factory=lambda cfg: FakeClient(trade_mode=1),
+        order_sender=lambda adapter, intent: {"success": True, "message": "ok"},
+    )
+    with pytest.raises(ExecutionGuardError) as excinfo:
+        adapter.start()
+    assert "different account" in str(excinfo.value)
+
+
 def test_mt5_adapter_refuses_contest_accounts(config_dict):
     config = _mt5_config(config_dict)
     adapter = MT5ExecutionAdapter(
         config=config,
-        client_factory=lambda cfg: FakeClient(trade_mode=2),
+        client_factory=lambda cfg: FakeClient(trade_mode=2, server="Contest-Server"),
         order_sender=lambda adapter, intent: {"success": True, "message": "ok"},
     )
     with pytest.raises(ExecutionGuardError):

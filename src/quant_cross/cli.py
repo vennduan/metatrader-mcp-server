@@ -265,6 +265,42 @@ def run(args: argparse.Namespace) -> int:
     return exit_code
 
 
+def close(args: argparse.Namespace) -> int:
+    """Execute the ``close`` sub command: close the positions of this bot.
+
+    Closing reduces risk, so the dry-run evidence gate does not apply - the
+    demo account guard and the live acknowledgement of the adapter still do.
+    """
+    config = load_config(args.config)
+    adapter = MT5ExecutionAdapter(config=config)
+    adapter.start()
+    report: Dict[str, Any] = {}
+    try:
+        magic = args.magic if args.magic is not None else config.execution.magic
+        before = adapter.list_positions(magic=magic)
+        closes = []
+        for position in before:
+            if args.ticket is not None and position["ticket"] != args.ticket:
+                continue
+            closes.append(adapter.close_position(position["ticket"]))
+        after = adapter.list_positions(magic=magic)
+        report = {
+            "magic": magic,
+            "positions_before": before,
+            "closes": closes,
+            "positions_after": after,
+            "open_count_after": len(after),
+        }
+    finally:
+        adapter.stop()
+
+    print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
+    if report.get("open_count_after") != 0:
+        print("error: positions are still open", file=sys.stderr)
+        return 1
+    return 0
+
+
 def stats(args: argparse.Namespace) -> int:
     """Execute the ``--stats`` sub command."""
     config = load_config(args.config)
@@ -311,6 +347,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="path to the TOML config file (may also be given before the sub command)",
     )
     run_parser.set_defaults(func=run)
+
+    close_parser = subparsers.add_parser(
+        "close", help="close the open positions of this bot (demo account)"
+    )
+    close_parser.add_argument(
+        "--config",
+        default=argparse.SUPPRESS,
+        help="path to the TOML config file (may also be given before the sub command)",
+    )
+    close_parser.add_argument("--ticket", type=int, default=None, help="close only this ticket")
+    close_parser.add_argument(
+        "--magic",
+        type=int,
+        default=None,
+        help="only close positions with this magic number (default: the configured one)",
+    )
+    close_parser.set_defaults(func=close)
 
     stats_parser = subparsers.add_parser("stats", help="print per model statistics")
     stats_parser.add_argument(

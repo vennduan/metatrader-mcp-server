@@ -1,6 +1,6 @@
 """MT5 execution adapter.
 
-Two hard guards are evaluated when the adapter starts:
+Three hard guards are evaluated when the adapter starts:
 
 1. ``live = true`` requires ``i_understand_live_risk = true`` in the config.
    Both must be present - one without the other refuses to start.
@@ -8,14 +8,25 @@ Two hard guards are evaluated when the adapter starts:
    Real and contest accounts are rejected before a single order is sent.
 
 The adapter reuses the MT5 capabilities that already exist in this repository
-(``metatrader_client``); it does not talk to the terminal directly.
+(``metatrader_client`` for the connection and the account information); the
+order itself is sent here so that the filling mode is resolved explicitly and
+recorded in the structured log.
+
+Filling modes
+--------------
+``ORDER_FILLING_*`` are *order* enum values (``FOK`` is ``0``) and must never
+be used in a bit test. The supported modes of a symbol are reported by
+``symbol_info().filling_mode`` as a ``SYMBOL_FILLING_*`` bit mask
+(``FOK`` = 1, ``IOC`` = 2, ``RETURN`` = 4). The adapter prefers FOK and
+downgrades to RETURN / IOC when the broker rejects the mode with retcode
+10030; the mode that was finally used ends up in the log.
 """
 
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..config import AppConfig
 from ..errors import ExecutionError, ExecutionGuardError
@@ -25,6 +36,42 @@ AccountFactory = Callable[[AppConfig], Any]
 OrderSender = Callable[["MT5ExecutionAdapter", OrderIntent], Dict[str, Any]]
 
 DEMO_TRADE_MODE = 1
+CONTEST_TRADE_MODE = 2
+
+
+def is_demo_account(trade_mode: Optional[int], server: Optional[str]) -> bool:
+    """Decide whether the connected account is a demo (not a real) account.
+
+    ``trade_mode`` alone is not enough: the MetaQuotes-Demo server reports
+    ``ACCOUNT_TRADE_MODE_REAL`` (0) for its demo accounts, so the server name
+    is checked as well. A real account on a server whose name contains
+    "demo" does not exist - and the account login is additionally checked
+    against the configured credentials.
+    """
+    if trade_mode == DEMO_TRADE_MODE:
+        return True
+    if trade_mode == CONTEST_TRADE_MODE:
+        # a contest account is not a demo account
+        return False
+    return "demo" in (server or "").lower()
+
+#: ``SYMBOL_FILLING_*`` bit mask of ``symbol_info().filling_mode``.
+SYMBOL_FILLING_FOK = 1
+SYMBOL_FILLING_IOC = 2
+SYMBOL_FILLING_RETURN = 4
+
+#: Trade server return codes we react on.
+TRADE_RETCODE_DONE = 10009
+TRADE_RETCODE_INVALID_FILL = 10030
+TRADE_RETCODE_AUTOTRADE_DISABLED = 10027
+
+AUTOTRADE_HINT = (
+    "AutoTrading is disabled by the client (retcode 10027). The MetaTrader 5 "
+    "terminal refuses to execute orders while Algo Trading is off: open the "
+    "terminal, click the Algo Trading button in the toolbar (it must show "
+    "'Algo Trading is enabled') and run the command again. This is not "
+    "retried automatically."
+)
 
 
 def default_client_factory(config: AppConfig) -> Any:
@@ -51,33 +98,14 @@ def default_client_factory(config: AppConfig) -> Any:
         "password": password,
         "server": server,
     }
+    # An explicit path is only forwarded when it is set and points at a file:
+    # the API auto-detects the terminal otherwise (and an explicit path with
+    # a space fails with -10003 on some installations).
     path = os.environ.get(execution.path_env, "")
-    if path:
+    if path and os.path.isfile(path):
         client_config["path"] = path
 
     return MT5Client(client_config)
-
-
-def default_order_sender(adapter: "MT5ExecutionAdapter", intent: OrderIntent) -> Dict[str, Any]:
-    """Send the order through the existing ``metatrader_client`` order layer."""
-    from metatrader_client.order import send_order
-    from metatrader_client.types import TradeRequestActions
-
-    execution = adapter.config.execution
-    response = send_order(
-        adapter.client,
-        action=TradeRequestActions.DEAL,
-        order_type=intent.order_type,
-        symbol=intent.symbol,
-        volume=intent.volume,
-        price=intent.price,
-        stop_loss=intent.stop_loss or 0.0,
-        take_profit=intent.take_profit or 0.0,
-        comment=intent.comment,
-        magic=intent.magic,
-        deviation=execution.deviation,
-    )
-    return response
 
 
 @dataclass
@@ -104,7 +132,7 @@ class MT5ExecutionAdapter(ExecutionAdapter):
     ) -> None:
         self.config = config
         self.client_factory = client_factory or default_client_factory
-        self.order_sender = order_sender or default_order_sender
+        self.order_sender = order_sender
         self.client: Any = None
         self.account = AccountSnapshot()
 
@@ -138,10 +166,21 @@ class MT5ExecutionAdapter(ExecutionAdapter):
         )
 
         # Guard 2: only demo accounts may be traded.
-        if trade_mode != DEMO_TRADE_MODE:
+        if not is_demo_account(trade_mode, self.account.server):
             raise ExecutionGuardError(
                 f"refusing to start: account {self.account.login} is not a demo account "
-                f"(trade_mode={trade_mode}); only demo accounts are allowed"
+                f"(trade_mode={trade_mode}, server={self.account.server}); only demo "
+                "accounts are allowed"
+            )
+
+        # Guard 3: the terminal must be on the account the credentials belong
+        # to - otherwise a running terminal on another account would be used.
+        expected_login = os.environ.get(execution.login_env, "")
+        if expected_login and int(expected_login) != int(self.account.login or 0):
+            raise ExecutionGuardError(
+                f"refusing to start: the terminal is logged into account "
+                f"{self.account.login}, but the configured credentials belong to a "
+                "different account"
             )
 
     def stop(self) -> None:
@@ -157,8 +196,11 @@ class MT5ExecutionAdapter(ExecutionAdapter):
         """Send one market order."""
         if self.client is None:
             raise ExecutionError("MT5 adapter is not started")
+        sender = self.order_sender or (
+            lambda adapter, order: adapter._send_order(order)
+        )
         try:
-            response = self.order_sender(self, intent)
+            response = sender(self, intent)
         except ExecutionError:
             raise
         except Exception as exc:
@@ -178,3 +220,219 @@ class MT5ExecutionAdapter(ExecutionAdapter):
             intent=intent,
             response=response if isinstance(response, dict) else {"response": str(response)},
         )
+
+    # ------------------------------------------------------- order mechanics
+    def _send_order(self, intent: OrderIntent) -> Dict[str, Any]:
+        """Send the order to the terminal and resolve the filling mode."""
+        import MetaTrader5 as mt5
+
+        execution = self.config.execution
+        modes = resolve_filling_modes(intent.symbol)
+        attempts: List[Dict[str, Any]] = []
+
+        for name, enum in modes:
+            request = {
+                "action": mt5.TRADE_ACTION_DEAL,
+                "symbol": intent.symbol,
+                "volume": intent.volume,
+                "type": mt5.ORDER_TYPE_BUY if intent.direction == "long" else mt5.ORDER_TYPE_SELL,
+                "price": intent.price,
+                "sl": intent.stop_loss or 0.0,
+                "tp": intent.take_profit or 0.0,
+                "deviation": execution.deviation,
+                "magic": intent.magic,
+                "comment": intent.comment,
+                "type_filling": enum,
+            }
+            result = mt5.order_send(request)
+            if result is None:
+                code, description = mt5.last_error()
+                raise ExecutionError(
+                    f"order_send failed for {intent.symbol}: {code} {description}"
+                )
+
+            retcode = int(getattr(result, "retcode", -1))
+            attempts.append({"filling": name, "retcode": retcode})
+
+            if retcode == TRADE_RETCODE_DONE:
+                return {
+                    "success": True,
+                    "message": (
+                        f"{intent.order_type} {intent.volume} {intent.symbol} at "
+                        f"{getattr(result, 'price', intent.price)} "
+                        f"(filling {name}, order {getattr(result, 'order', None)}, "
+                        f"deal {getattr(result, 'deal', None)})"
+                    ),
+                    "filling": name,
+                    "retcode": retcode,
+                    "order": getattr(result, "order", None),
+                    "deal": getattr(result, "deal", None),
+                    "price": getattr(result, "price", intent.price),
+                    "volume": getattr(result, "volume", intent.volume),
+                    "attempts": attempts,
+                }
+
+            if retcode == TRADE_RETCODE_AUTOTRADE_DISABLED:
+                # Not a transient failure: the terminal has to be switched on.
+                raise ExecutionError(AUTOTRADE_HINT)
+
+            if retcode == TRADE_RETCODE_INVALID_FILL and name != modes[-1][0]:
+                # Unsupported filling mode: downgrade and try the next one.
+                continue
+
+            return {
+                "success": False,
+                "message": (
+                    f"order rejected (retcode {retcode}, filling {name}): "
+                    f"{getattr(result, 'comment', '')}".strip()
+                ),
+                "filling": name,
+                "retcode": retcode,
+                "attempts": attempts,
+            }
+
+        return {
+            "success": False,
+            "message": "no supported filling mode was accepted by the broker",
+            "attempts": attempts,
+        }
+
+    # --------------------------------------------------------------- closing
+    def list_positions(self, magic: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Return the open positions, optionally filtered by magic number."""
+        import MetaTrader5 as mt5
+
+        positions = mt5.positions_get() or []
+        result = []
+        for position in positions:
+            item = {
+                "ticket": int(getattr(position, "ticket", 0)),
+                "symbol": getattr(position, "symbol", ""),
+                "type": "long" if int(getattr(position, "type", 0)) == 0 else "short",
+                "volume": float(getattr(position, "volume", 0.0)),
+                "price_open": float(getattr(position, "price_open", 0.0)),
+                "price_current": float(getattr(position, "price_current", 0.0)),
+                "sl": float(getattr(position, "sl", 0.0)),
+                "tp": float(getattr(position, "tp", 0.0)),
+                "profit": float(getattr(position, "profit", 0.0)),
+                "magic": int(getattr(position, "magic", 0)),
+                "comment": getattr(position, "comment", ""),
+            }
+            if magic is None or item["magic"] == magic:
+                result.append(item)
+        return result
+
+    def close_position(self, ticket: int) -> Dict[str, Any]:
+        """Close one position with an opposite ``TRADE_ACTION_DEAL``."""
+        import MetaTrader5 as mt5
+
+        positions = mt5.positions_get(ticket=ticket) or []
+        if not positions:
+            raise ExecutionError(f"position {ticket} does not exist")
+        position = positions[0]
+
+        symbol = position.symbol
+        volume = float(position.volume)
+        is_long = int(position.type) == mt5.POSITION_TYPE_BUY
+        tick = mt5.symbol_info_tick(symbol)
+        if tick is None:
+            raise ExecutionError(f"no tick for {symbol}")
+        price = float(tick.bid if is_long else tick.ask)
+        closing_type = mt5.ORDER_TYPE_SELL if is_long else mt5.ORDER_TYPE_BUY
+
+        execution = self.config.execution
+        modes = resolve_filling_modes(symbol)
+        attempts: List[Dict[str, Any]] = []
+
+        for name, enum in modes:
+            request = {
+                "action": mt5.TRADE_ACTION_DEAL,
+                "symbol": symbol,
+                "volume": volume,
+                "type": closing_type,
+                "position": int(position.ticket),
+                "price": price,
+                "deviation": execution.deviation,
+                "magic": execution.magic,
+                "comment": "quant_cross_close",
+                "type_filling": enum,
+            }
+            result = mt5.order_send(request)
+            if result is None:
+                code, description = mt5.last_error()
+                raise ExecutionError(
+                    f"close order_send failed for {symbol}: {code} {description}"
+                )
+
+            retcode = int(getattr(result, "retcode", -1))
+            attempts.append({"filling": name, "retcode": retcode})
+
+            if retcode == TRADE_RETCODE_DONE:
+                return {
+                    "success": True,
+                    "ticket": int(position.ticket),
+                    "symbol": symbol,
+                    "volume": volume,
+                    "price": price,
+                    "filling": name,
+                    "retcode": retcode,
+                    "order": getattr(result, "order", None),
+                    "deal": getattr(result, "deal", None),
+                    "attempts": attempts,
+                }
+
+            if retcode == TRADE_RETCODE_AUTOTRADE_DISABLED:
+                raise ExecutionError(AUTOTRADE_HINT)
+
+            if retcode == TRADE_RETCODE_INVALID_FILL and name != modes[-1][0]:
+                continue
+
+            return {
+                "success": False,
+                "ticket": int(position.ticket),
+                "message": (
+                    f"close rejected (retcode {retcode}, filling {name}): "
+                    f"{getattr(result, 'comment', '')}".strip()
+                ),
+                "filling": name,
+                "retcode": retcode,
+                "attempts": attempts,
+            }
+
+        return {
+            "success": False,
+            "ticket": int(position.ticket),
+            "message": "no supported filling mode was accepted by the broker",
+            "attempts": attempts,
+        }
+
+
+def resolve_filling_modes(symbol: str) -> List[Tuple[str, int]]:
+    """Return the filling modes supported by ``symbol``, best candidate first.
+
+    ``ORDER_FILLING_*`` are enum values (``FOK`` is ``0``) and are never used
+    in a bit test; the broker reports the supported modes as a
+    ``SYMBOL_FILLING_*`` bit mask on ``symbol_info().filling_mode``.
+    """
+    import MetaTrader5 as mt5
+
+    info = mt5.symbol_info(symbol)
+    mask = int(getattr(info, "filling_mode", 0)) if info is not None else 0
+
+    modes: List[Tuple[str, int]] = []
+    if mask & SYMBOL_FILLING_FOK:
+        modes.append(("FOK", mt5.ORDER_FILLING_FOK))
+    if mask & SYMBOL_FILLING_RETURN:
+        modes.append(("RETURN", mt5.ORDER_FILLING_RETURN))
+    if mask & SYMBOL_FILLING_IOC:
+        modes.append(("IOC", mt5.ORDER_FILLING_IOC))
+
+    if not modes:
+        # The broker did not report a usable mask: try the common modes and
+        # let the server reject the ones it does not support.
+        modes = [
+            ("FOK", mt5.ORDER_FILLING_FOK),
+            ("RETURN", mt5.ORDER_FILLING_RETURN),
+            ("IOC", mt5.ORDER_FILLING_IOC),
+        ]
+    return modes
