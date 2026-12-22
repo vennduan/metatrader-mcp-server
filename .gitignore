@@ -40,6 +40,9 @@ Thumbs.db
 # Logs
 *.log
 
+# local delivery artifacts (not committed)
+.delivery/
+
 # quant_cross run artifacts (local only)
 config.toml
 logs/quant_cross/
