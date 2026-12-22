@@ -153,3 +153,26 @@ def test_auto_trading_disabled_gives_a_readable_error(monkeypatch, config_dict):
     assert "not retried" in message
     # it must not be retried with another filling mode
     assert len(module._calls) == 1
+
+
+# --------------------------------------------------------------- account guard
+def test_the_trade_mode_constants_are_read_from_the_package():
+    from quant_cross.execution.mt5 import trade_mode_constants
+
+    demo, contest, real = trade_mode_constants()
+    assert (demo, contest, real) == (0, 1, 2)
+
+
+def test_only_the_demo_account_is_accepted():
+    from quant_cross.execution.mt5 import demo_account_error
+
+    assert demo_account_error(0, "MetaQuotes-Demo", 1) is None
+
+    contest = demo_account_error(1, "Contest-Server", 1)
+    assert contest is not None and "CONTEST account" in contest
+
+    real = demo_account_error(2, "Broker-Server", 1)
+    assert real is not None and "REAL account" in real
+
+    unknown = demo_account_error(7, "Broker-Server", 1)
+    assert unknown is not None and "unknown trade_mode" in unknown

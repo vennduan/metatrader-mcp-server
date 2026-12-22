@@ -4,8 +4,10 @@ Three hard guards are evaluated when the adapter starts:
 
 1. ``live = true`` requires ``i_understand_live_risk = true`` in the config.
    Both must be present - one without the other refuses to start.
-2. The connected account MUST be a demo account (``trade_mode == 1``).
-   Real and contest accounts are rejected before a single order is sent.
+2. The connected account MUST be a demo account
+   (``ACCOUNT_TRADE_MODE_DEMO``, which is **0** - contest is 1 and real is 2).
+   Contest and real accounts are rejected before a single order is sent, each
+   with its own message.
 
 The adapter reuses the MT5 capabilities that already exist in this repository
 (``metatrader_client`` for the connection and the account information); the
@@ -35,25 +37,59 @@ from .base import ExecutionAdapter, ExecutionResult, OrderIntent
 AccountFactory = Callable[[AppConfig], Any]
 OrderSender = Callable[["MT5ExecutionAdapter", OrderIntent], Dict[str, Any]]
 
-DEMO_TRADE_MODE = 1
-CONTEST_TRADE_MODE = 2
+#: ``ACCOUNT_TRADE_MODE_*`` of the MetaTrader5 API (read from the package at
+#: runtime when it is available):
+#: ``ACCOUNT_TRADE_MODE_DEMO = 0``, ``ACCOUNT_TRADE_MODE_CONTEST = 1``,
+#: ``ACCOUNT_TRADE_MODE_REAL = 2``.
+ACCOUNT_TRADE_MODE_DEMO = 0
+ACCOUNT_TRADE_MODE_CONTEST = 1
+ACCOUNT_TRADE_MODE_REAL = 2
 
 
-def is_demo_account(trade_mode: Optional[int], server: Optional[str]) -> bool:
-    """Decide whether the connected account is a demo (not a real) account.
+def trade_mode_constants() -> Tuple[int, int, int]:
+    """Return the (demo, contest, real) trade mode constants of the API."""
+    try:
+        import MetaTrader5 as mt5
 
-    ``trade_mode`` alone is not enough: the MetaQuotes-Demo server reports
-    ``ACCOUNT_TRADE_MODE_REAL`` (0) for its demo accounts, so the server name
-    is checked as well. A real account on a server whose name contains
-    "demo" does not exist - and the account login is additionally checked
-    against the configured credentials.
+        return (
+            int(getattr(mt5, "ACCOUNT_TRADE_MODE_DEMO", ACCOUNT_TRADE_MODE_DEMO)),
+            int(getattr(mt5, "ACCOUNT_TRADE_MODE_CONTEST", ACCOUNT_TRADE_MODE_CONTEST)),
+            int(getattr(mt5, "ACCOUNT_TRADE_MODE_REAL", ACCOUNT_TRADE_MODE_REAL)),
+        )
+    except Exception:  # pragma: no cover - the package is optional offline
+        return (
+            ACCOUNT_TRADE_MODE_DEMO,
+            ACCOUNT_TRADE_MODE_CONTEST,
+            ACCOUNT_TRADE_MODE_REAL,
+        )
+
+
+def demo_account_error(trade_mode: Optional[int], server: Optional[str], login: Any) -> Optional[str]:
+    """Return why the account may not be traded, or ``None`` when it is a demo.
+
+    Only ``ACCOUNT_TRADE_MODE_DEMO`` is accepted. A contest account and a
+    real account get their own message - they are different risks.
     """
-    if trade_mode == DEMO_TRADE_MODE:
-        return True
-    if trade_mode == CONTEST_TRADE_MODE:
-        # a contest account is not a demo account
-        return False
-    return "demo" in (server or "").lower()
+    demo, contest, real = trade_mode_constants()
+    if trade_mode == demo:
+        return None
+    if trade_mode == contest:
+        return (
+            f"refusing to start: account {login} is a CONTEST account "
+            f"(trade_mode={trade_mode}, server={server}); only demo accounts "
+            "(ACCOUNT_TRADE_MODE_DEMO) are allowed"
+        )
+    if trade_mode == real:
+        return (
+            f"refusing to start: account {login} is a REAL account "
+            f"(trade_mode={trade_mode}, server={server}); only demo accounts "
+            "(ACCOUNT_TRADE_MODE_DEMO) are allowed"
+        )
+    return (
+        f"refusing to start: account {login} has an unknown trade_mode "
+        f"({trade_mode}, server={server}); only demo accounts "
+        "(ACCOUNT_TRADE_MODE_DEMO) are allowed"
+    )
 
 #: ``SYMBOL_FILLING_*`` bit mask of ``symbol_info().filling_mode``.
 SYMBOL_FILLING_FOK = 1
@@ -166,12 +202,11 @@ class MT5ExecutionAdapter(ExecutionAdapter):
         )
 
         # Guard 2: only demo accounts may be traded.
-        if not is_demo_account(trade_mode, self.account.server):
-            raise ExecutionGuardError(
-                f"refusing to start: account {self.account.login} is not a demo account "
-                f"(trade_mode={trade_mode}, server={self.account.server}); only demo "
-                "accounts are allowed"
-            )
+        refusal = demo_account_error(
+            trade_mode, self.account.server, self.account.login
+        )
+        if refusal:
+            raise ExecutionGuardError(refusal)
 
         # Guard 3: the terminal must be on the account the credentials belong
         # to - otherwise a running terminal on another account would be used.
@@ -317,6 +352,7 @@ class MT5ExecutionAdapter(ExecutionAdapter):
                 "profit": float(getattr(position, "profit", 0.0)),
                 "magic": int(getattr(position, "magic", 0)),
                 "comment": getattr(position, "comment", ""),
+                "time_open": _iso_time(getattr(position, "time", 0)),
             }
             if magic is None or item["magic"] == magic:
                 result.append(item)
@@ -405,6 +441,15 @@ class MT5ExecutionAdapter(ExecutionAdapter):
             "message": "no supported filling mode was accepted by the broker",
             "attempts": attempts,
         }
+
+
+def _iso_time(timestamp: float) -> Optional[str]:
+    """Format an MT5 timestamp as an ISO-8601 UTC string."""
+    if not timestamp:
+        return None
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(float(timestamp), tz=timezone.utc).isoformat()
 
 
 def resolve_filling_modes(symbol: str) -> List[Tuple[str, int]]:

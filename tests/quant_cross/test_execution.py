@@ -91,8 +91,19 @@ def test_sizing_rejects_volume_below_minimum():
 
 
 # ---------------------------------------------------------------------- mt5
+# ACCOUNT_TRADE_MODE_* of the MetaTrader5 API
+TRADE_MODE_DEMO = 0
+TRADE_MODE_CONTEST = 1
+TRADE_MODE_REAL = 2
+
+
 class FakeAccount:
-    def __init__(self, trade_mode: int = 1, server: str = "Demo-Server", login: int = 12345):
+    def __init__(
+        self,
+        trade_mode: int = TRADE_MODE_DEMO,
+        server: str = "MetaQuotes-Demo",
+        login: int = 12345,
+    ):
         self._trade_mode = trade_mode
         self._server = server
         self._login = login
@@ -110,7 +121,12 @@ class FakeAccount:
 
 
 class FakeClient:
-    def __init__(self, trade_mode: int = 1, server: str = "Demo-Server", login: int = 12345):
+    def __init__(
+        self,
+        trade_mode: int = TRADE_MODE_DEMO,
+        server: str = "MetaQuotes-Demo",
+        login: int = 12345,
+    ):
         self.account = FakeAccount(trade_mode, server, login)
         self.connected = False
         self.disconnected = False
@@ -133,22 +149,37 @@ def test_mt5_adapter_refuses_a_real_account(config_dict):
     config = _mt5_config(config_dict)
     adapter = MT5ExecutionAdapter(
         config=config,
-        client_factory=lambda cfg: FakeClient(trade_mode=0, server="Real-Server"),
+        client_factory=lambda cfg: FakeClient(trade_mode=TRADE_MODE_REAL, server="Broker-Server"),
         order_sender=lambda adapter, intent: {"success": True, "message": "ok"},
     )
     with pytest.raises(ExecutionGuardError) as excinfo:
         adapter.start()
-    assert "not a demo account" in str(excinfo.value)
+    assert "REAL account" in str(excinfo.value)
 
 
-def test_mt5_adapter_allows_the_metaquotes_demo_account(config_dict, monkeypatch):
-    # MetaQuotes-Demo reports trade_mode 0 (ACCOUNT_TRADE_MODE_REAL) for its
-    # demo accounts, so the server name decides
+def test_mt5_adapter_refuses_a_contest_account_with_its_own_message(config_dict):
+    config = _mt5_config(config_dict)
+    adapter = MT5ExecutionAdapter(
+        config=config,
+        client_factory=lambda cfg: FakeClient(
+            trade_mode=TRADE_MODE_CONTEST, server="Contest-Server"
+        ),
+        order_sender=lambda adapter, intent: {"success": True, "message": "ok"},
+    )
+    with pytest.raises(ExecutionGuardError) as excinfo:
+        adapter.start()
+    assert "CONTEST account" in str(excinfo.value)
+
+
+def test_mt5_adapter_allows_the_demo_account(config_dict, monkeypatch):
+    # ACCOUNT_TRADE_MODE_DEMO is 0 - the MetaQuotes-Demo account reports it
     monkeypatch.delenv("LOGIN", raising=False)
     config = _mt5_config(config_dict)
     adapter = MT5ExecutionAdapter(
         config=config,
-        client_factory=lambda cfg: FakeClient(trade_mode=0, server="MetaQuotes-Demo"),
+        client_factory=lambda cfg: FakeClient(
+            trade_mode=TRADE_MODE_DEMO, server="MetaQuotes-Demo"
+        ),
         order_sender=lambda adapter, intent: {"success": True, "message": "ok"},
     )
     adapter.start()
@@ -160,7 +191,7 @@ def test_mt5_adapter_refuses_an_account_other_than_the_configured_one(config_dic
     config = _mt5_config(config_dict)
     adapter = MT5ExecutionAdapter(
         config=config,
-        client_factory=lambda cfg: FakeClient(trade_mode=1),
+        client_factory=lambda cfg: FakeClient(trade_mode=TRADE_MODE_DEMO),
         order_sender=lambda adapter, intent: {"success": True, "message": "ok"},
     )
     with pytest.raises(ExecutionGuardError) as excinfo:
@@ -172,7 +203,9 @@ def test_mt5_adapter_refuses_contest_accounts(config_dict):
     config = _mt5_config(config_dict)
     adapter = MT5ExecutionAdapter(
         config=config,
-        client_factory=lambda cfg: FakeClient(trade_mode=2, server="Contest-Server"),
+        client_factory=lambda cfg: FakeClient(
+            trade_mode=TRADE_MODE_CONTEST, server="Contest-Server"
+        ),
         order_sender=lambda adapter, intent: {"success": True, "message": "ok"},
     )
     with pytest.raises(ExecutionGuardError):

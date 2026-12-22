@@ -454,15 +454,15 @@ CLOSURE  6ba03183ba9a5db3 win r=1.136 models=['gpt','deepseek']
 
 ```
 source     : logs\quant_cross
-rounds     : 3 (executed 3)
-coverage   : 0.00 weeks (2026-12-22T18:38:30.378648+00:00 .. 2026-12-22T18:55:34.681868+00:00)
+rounds     : 4 (executed 4)
+coverage   : 0.00 weeks (2026-12-22T18:38:30.378648+00:00 .. 2026-12-22T19:00:00.170120+00:00)
 
 model         signals  produced  wins  losses  pending  win_rate  expectancy
-deepseek            3         3     0       0        3         -           -
-gpt                 3         3     0       0        3         -           -
+deepseek            4         4     0       0        4         -           -
+gpt                 4         4     0       0        4         -           -
 
 demo gate: FAIL
-  - only 3 dry-run signals, need >= 50
+  - only 4 dry-run signals, need >= 50
   - dry-run history covers 0.00 weeks, need >= 4
   - deepseek: no resolved dry-run outcomes yet
   - gpt: no resolved dry-run outcomes yet
@@ -554,7 +554,7 @@ demo gate: FAIL
 
 ## 6. 边界与未做项（请复核）
 
-1. **只接 demo，不切实盘**：`live` 路径仍然必须拒绝（`live` 缺 `i_understand_live_risk` 一律不启动）；真实账户与竞赛账户一律拒绝。**真 demo 已跑通**：MetaQuotes-Demo 模拟账户上下一单（BUY 0.56 EURUSD，filling FOK）并当场平掉，positions_get 归零、余额 -1.12 USD 点差成本，见第 8 节。
+1. **只接 demo，不切实盘**：`live` 路径仍然必须拒绝（`live` 缺 `i_understand_live_risk` 一律不启动）；真实账户与竞赛账户一律拒绝。**真 demo 已跑通**：`e2e` 子命令固定流程（下一单 → 读持仓 → 平仓 → 断言 positions_get 计数为 0），MetaQuotes-Demo 模拟账户上 BUY 0.56 EURUSD（filling FOK）并当场平掉，结束态 positions=0 / pending=0，见第 8 节。
 2. **`.env.example` 未改**：当前沙箱对 `.env*` 路径的读写权限被拒，为不越权改不了上游文件，改为新增 `configs/quant_cross.env.example`（只放键名）并在文档中说明。
 3. **SL 偏差口径**：口径原文是「|SL1-SL2| / 均值 ≤ 30%」。按字面套在价格上（EURUSD ≈ 1.1）几乎恒真、没有约束力，因此实现按**止损距离**（ATR 倍数 × ATR）计算相对偏差、同一个 30% 阈值，理由写在 `docs/quant-cross.md` 与代码注释里；如投资线坚持按字面价格算，改一行即可。
 4. **`valid_until` 重叠**：按「K 线根数 TTL」实现 —— 窗口 = `[data_asof, data_asof + valid_until × 周期分钟数]`，两个窗口必须相交且未过期。
@@ -624,66 +624,57 @@ quant-cross run --config config.toml --once                             # pip in
 
 ## 8. 真 demo 端到端（MetaQuotes-Demo 模拟账户）
 
-前置（凭据只从环境变量读，值不出现在任何文件里）：
+### 8.1 固定流程：`e2e` = 下一单 → 读持仓 → 平仓 → 断言 `positions_get()` 计数为 0
 
 ```
 $ set -a && . /m/.orca/metatrader-mcp-server/.demo-account.env && set +a
-$ PYTHONPATH=src python -m quant_cross run --once --config config.demo.toml --allow-unseasoned-demo
+$ PYTHONPATH=src python -m quant_cross e2e --config config.demo.toml --allow-unseasoned-demo
 ```
 
 stderr（门槛覆盖告警）：
 
 ```
-WARNING: THE DEMO GATE WAS OVERRIDDEN - the dry-run history is too short (2 signals over 0.00 weeks, required 50 over 4 weeks): only 2 dry-run signals, need >= 50; dry-run history covers 0.00 weeks, need >= 4; deepseek: no resolved dry-run outcomes yet; gpt: no resolved dry-run outcomes yet
-logs written to logs\quant_cross\20261222T185534.jsonl
+WARNING: THE DEMO GATE WAS OVERRIDDEN - the dry-run history is too short (3 signals over 0.00 weeks, required 50 over 4 weeks): only 3 dry-run signals, need >= 50; dry-run history covers 0.00 weeks, need >= 4; deepseek: no resolved dry-run outcomes yet; gpt: no resolved dry-run outcomes yet
+logs written to logs\quant_cross\20261222T185959.jsonl
 ```
 
-stdout 的关键字段（完整记录见 `logs/quant_cross/20261222T185534.jsonl`）：
+stdout（第一段是那一轮的结构化记录，第二段是平仓报告）：
 
 ```
-ts                   : 2026-12-22T18:55:34.681868+00:00
-mode                 : demo
-outcome              : executed
-demo_gate_overridden : true
-demo_gate            : {"passed": false, "signals": 2, "coverage_weeks": 0.0}
-intent               : BUY 0.56 EURUSD @ 1.07022  sl=1.06582  tp=1.0752199999999998
-                       risk 0.25 % = 250.00 USD, stop distance 0.0044 (2.2 x ATR 0.002)
-execution            : BUY 0.56 EURUSD at 1.07022 (filling FOK, order 59927862155, deal 59507998135)
-                       filling=FOK retcode=10009
-```
+ROUND: executed | executed
+  intent: BUY 0.56 EURUSD @ 1.07036 sl 1.06596 tp 1.0753599999999999
+  exec: BUY 0.56 EURUSD at 1.07036 (filling FOK, order 59927908775, deal 59508041928) | filling FOK retcode 10009
 
-下单位置快照与平仓：
-
-```
-$ PYTHONPATH=src python -m quant_cross close --config config.demo.toml
+CLOSE REPORT:
 {
   "magic": 20251223,
   "positions_before": [
     {
-      "ticket": 59927862155,
+      "ticket": 59927908775,
       "symbol": "EURUSD",
       "type": "long",
       "volume": 0.56,
-      "price_open": 1.07022,
-      "price_current": 1.0702,
-      "sl": 1.06582,
-      "tp": 1.07522,
-      "profit": -1.12,
+      "price_open": 1.07036,
+      "price_current": 1.07033,
+      "sl": 1.06596,
+      "tp": 1.07536,
+      "profit": -1.6800000000000002,
       "magic": 20251223,
-      "comment": "quant_cross"
+      "comment": "quant_cross",
+      "time_open": "2026-12-22T21:00:01+00:00"
     }
   ],
   "closes": [
     {
       "success": true,
-      "ticket": 59927862155,
+      "ticket": 59927908775,
       "symbol": "EURUSD",
       "volume": 0.56,
-      "price": 1.0702,
+      "price": 1.07033,
       "filling": "FOK",
       "retcode": 10009,
-      "order": 59927862844,
-      "deal": 59507998772,
+      "order": 59927908891,
+      "deal": 59508042031,
       "attempts": [
         {
           "filling": "FOK",
@@ -693,35 +684,51 @@ $ PYTHONPATH=src python -m quant_cross close --config config.demo.toml
     }
   ],
   "positions_after": [],
-  "open_count_after": 0
+  "open_count_after": 0,
+  "open_count_after_all": 0,
+  "positions_after_all": []
 }
 ```
 
-stderr：
+### 8.2 四项交付事实
+
+| 项目 | 值 |
+|---|---|
+| 开仓 ticket | 59927908775 |
+| 开仓时间 | 2026-12-22T21:00:01+00:00（终端服务器时钟 UTC+3；本机 UTC 为 2026-12-22T18:00:01+00:00） |
+| 平仓 ticket | 持仓 ticket 59927908775 的反向 DEAL：order 59927908891 / deal 59508042031（retcode 10009，filling FOK） |
+| 平仓后计数 | `open_count_after` = 0，`open_count_after_all` = 0，`positions_after` = [] |
+
+结束态（跑完之后再查一次）：
 
 ```
-(空)
-```
-
-平仓后账户状态：
-
-```
-account: login=50******35 server=MetaQuotes-Demo trade_mode=0 balance=99998.71 equity=99998.71 margin_free=99998.71 currency=USD
+balance=99997.03 equity=99997.03 trade_mode=0 server=MetaQuotes-Demo
 open positions: 0
-deals in history: 0
+pending orders: 0
+now (broker clock): 2026-12-22T19:00:46.447814+00:00
 ```
 
-**余额变化**：99999.83 USD → 99998.71 USD（-1.12 USD，往返的点差成本；平仓前持仓浮盈 -1.12 USD，与余额差一致）。
-**持仓确认**：平仓前 `positions_get()` 有 1 笔（ticket 59927862155，EURUSD long 0.56 @ 1.07022，sl 1.06582，tp 1.0752199999999998）；平仓后 `positions_get()` 计数 **0**，`close` 子命令 `open_count_after = 0` 且退出码 0。
+**余额变化**：99999.27 USD → 99997.03 USD（-2.24 USD，往返点差成本）。
 
-### 8.1 现场踩到的三个坑与处理
+### 8.3 上一轮遗留持仓
+
+上一轮跑完时账户里留下一笔未平的持仓（`ticket 59927884523 / EURUSD BUY 0.56 @ 1.07024`），
+由协调方手动平掉（balance 99999.27）。本轮 `e2e` 的最后一步固定为
+**close + 断言 `positions_get()` 计数为 0**：`close` 子命令同时报告本 bot 的持仓数
+（`open_count_after`）与账户全部持仓数（`open_count_after_all`），任一非 0 即以非 0
+退出码结束，`e2e` 因此不会在有残留持仓时报告成功。
+
+### 8.4 三个坑与一个护栏语义的修正
 
 | 坑 | 现象 | 处理 |
 |---|---|---|
 | `mt5.initialize(path=None)` | `-2 Invalid "path" argument`，`MT5Client.connect()` 直接抛 ConnectionError | 上游 `src/metatrader_client/connection/_initialize_terminal.py` 改为**只在 path 非空时**才放进 kwargs（单独 commit `766c126`），不传 path 走自动探测 |
-| filling mode | 该 demo 的 EURUSD `filling_mode = 1`（只支持 FOK） | 用 `symbol_info().filling_mode` 的 `SYMBOL_FILLING_*` 位掩码判定（**没有**用 `ORDER_FILLING_*` 枚举做位运算，FOK 的枚举值是 0）；优先 FOK，遇到 retcode 10030 自动降级 RETURN / IOC，最终使用的 filling 写进结构化日志 |
+| filling mode | 该 demo 的 EURUSD `filling_mode = 1`（只支持 FOK） | 用 `symbol_info().filling_mode` 的 `SYMBOL_FILLING_*` 位掩码判定（**没有**用 `ORDER_FILLING_*` 枚举做位运算，FOK 的枚举值是 0）；优先 FOK，遇 retcode 10030 自动降级 RETURN / IOC，最终使用的 filling 写进结构化日志 |
 | AutoTrading | 终端关闭 Algo Trading 时首单回 `10027` | 不当普通失败重试：直接抛可读错误（"open the terminal, click the Algo Trading button ... not retried automatically"） |
+| **护栏语义修正** | 我先前把 `trade_mode` 常量写反了 | 现读 MT5 包：`ACCOUNT_TRADE_MODE_DEMO = 0`、`ACCOUNT_TRADE_MODE_CONTEST = 1`、`ACCOUNT_TRADE_MODE_REAL = 2`。判定改为**只接受 `ACCOUNT_TRADE_MODE_DEMO`（0）**；CONTEST(1) 与 REAL(2) 用各自不同的错误文案拒绝；「连接账户 login 必须与配置凭据一致」那条护栏保留 |
 
-补充一个现场发现：**MetaQuotes-Demo 的模拟账户 `trade_mode` 报的是 0（ACCOUNT_TRADE_MODE_REAL）**，只按 `trade_mode == 1` 判定会把合法的模拟账户拒掉。现在判定规则是：`trade_mode == 1`，或 `trade_mode == 0` 且服务器名含 "demo"；竞赛账户（2）与普通服务器上的真实账户一律拒绝，并额外校验连接账户的 login 与配置凭据一致。
+补充：上游 `metatrader_client/account/get_account_type.py` 把同一组常量映射反了
+（`0 -> "real"`, `1 -> "demo"`, `2 -> "contest"`），所以 quant_cross 直接读
+account info 里的原始 `trade_mode`，不使用那个 helper（上游行为未改动）。
 
 `--stats` 与结构化日志照旧工作（demo 轮次同样写进 `logs/quant_cross/`）。

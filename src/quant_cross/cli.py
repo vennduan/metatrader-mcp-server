@@ -284,21 +284,53 @@ def close(args: argparse.Namespace) -> int:
                 continue
             closes.append(adapter.close_position(position["ticket"]))
         after = adapter.list_positions(magic=magic)
+        after_all = adapter.list_positions(magic=None)
         report = {
             "magic": magic,
             "positions_before": before,
             "closes": closes,
             "positions_after": after,
             "open_count_after": len(after),
+            "open_count_after_all": len(after_all),
+            "positions_after_all": after_all,
         }
     finally:
         adapter.stop()
 
     print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
-    if report.get("open_count_after") != 0:
-        print("error: positions are still open", file=sys.stderr)
+    if report.get("open_count_after") != 0 or report.get("open_count_after_all") != 0:
+        print(
+            "error: positions are still open "
+            f"(magic {report.get('magic')}: {report.get('open_count_after')}, "
+            f"all: {report.get('open_count_after_all')})",
+            file=sys.stderr,
+        )
         return 1
     return 0
+
+
+def e2e(args: argparse.Namespace) -> int:
+    """Execute the ``e2e`` sub command: one round, then close and assert flat.
+
+    The last step is fixed: the positions of this bot are closed and the
+    command only succeeds when ``positions_get()`` is empty afterwards.
+    """
+    run_args = argparse.Namespace(
+        config=args.config,
+        once=True,
+        loop=0,
+        interval=0,
+        allow_unseasoned_demo=getattr(args, "allow_unseasoned_demo", False),
+    )
+    run_code = run(run_args)
+
+    close_args = argparse.Namespace(config=args.config, ticket=None, magic=None)
+    close_code = close(close_args)
+
+    if close_code != 0:
+        print("error: the e2e round did not end flat", file=sys.stderr)
+        return close_code
+    return run_code
 
 
 def stats(args: argparse.Namespace) -> int:
@@ -347,6 +379,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="path to the TOML config file (may also be given before the sub command)",
     )
     run_parser.set_defaults(func=run)
+
+    e2e_parser = subparsers.add_parser(
+        "e2e",
+        help="one round on the demo account, then close and assert that no position is left",
+    )
+    e2e_parser.add_argument(
+        "--config",
+        default=argparse.SUPPRESS,
+        help="path to the TOML config file (may also be given before the sub command)",
+    )
+    e2e_parser.add_argument(
+        "--allow-unseasoned-demo",
+        action="store_true",
+        help="same as for the run sub command (demo only)",
+    )
+    e2e_parser.set_defaults(func=e2e)
 
     close_parser = subparsers.add_parser(
         "close", help="close the open positions of this bot (demo account)"

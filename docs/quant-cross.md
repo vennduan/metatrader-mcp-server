@@ -307,7 +307,7 @@ git ignored).
 
 | guard | rule |
 |-------|------|
-| demo account | on start the adapter reads the account info. The account must be a demo account: `trade_mode == 1`, or `trade_mode == 0` **on a demo server** (the MetaQuotes-Demo server reports `ACCOUNT_TRADE_MODE_REAL` (0) for its demo accounts - see below). Contest (`2`) and real accounts on a normal server are **refused**. |
+| demo account | on start the adapter reads the account info. Only `ACCOUNT_TRADE_MODE_DEMO` (**0**) is accepted. `ACCOUNT_TRADE_MODE_CONTEST` (1) and `ACCOUNT_TRADE_MODE_REAL` (2) are refused, each with its own message. |
 | same account | the login of the connected account must match the login the credentials belong to. A terminal that is already logged into another account is refused. |
 | live double confirmation | `live = true` additionally requires `i_understand_live_risk = true` **in the config file**. One without the other refuses to start. |
 
@@ -316,12 +316,23 @@ dry-run history satisfies the configured thresholds.
 
 #### Demo accounts on MetaQuotes-Demo
 
-The `trade_mode` of an account is not enough to tell a demo account from a
-real one: MetaQuotes-Demo reports `ACCOUNT_TRADE_MODE_REAL` (0) for its demo
-accounts, while `ACCOUNT_TRADE_MODE_DEMO` (1) is what a broker demo reports.
-The adapter therefore accepts an account when `trade_mode == 1` **or** when
-the server name contains "demo", and refuses everything else (a real account
-on a normal server, and every contest account).
+The trade mode of the account decides, and only the constant decides:
+
+```
+mt5.ACCOUNT_TRADE_MODE_DEMO     = 0
+mt5.ACCOUNT_TRADE_MODE_CONTEST  = 1
+mt5.ACCOUNT_TRADE_MODE_REAL     = 2
+```
+
+The adapter reads those constants from the MetaTrader5 package (with `0/1/2`
+as the offline fallback) and accepts **only** `ACCOUNT_TRADE_MODE_DEMO`. A
+contest account and a real account are refused with their own message, so a
+mistake in the account type is never hidden behind a generic error.
+
+Note: the upstream helper `metatrader_client/account/get_account_type.py`
+maps the same values the other way round (`0 -> "real"`, `1 -> "demo"`,
+`2 -> "contest"`). The quant_cross adapter therefore reads the raw
+`trade_mode` of the account info and does **not** use that helper.
 
 #### Filling mode
 
@@ -344,15 +355,25 @@ instead of retrying - a retry would only produce the same error.
 #### Closing positions
 
 ```bash
+# one demo round
+PYTHONPATH=src python -m quant_cross run --once --config config.demo.toml --allow-unseasoned-demo
+# close what the bot opened (exits non-zero while a position is still open)
 PYTHONPATH=src python -m quant_cross close --config config.demo.toml
+# both in one go: one round, then close and assert that nothing is left open
+PYTHONPATH=src python -m quant_cross e2e --config config.demo.toml --allow-unseasoned-demo
 ```
 
 The command lists the open positions of this bot (filtered by the configured
 `magic`), closes each one with an opposite `TRADE_ACTION_DEAL` and prints the
-positions before and after. It exits non-zero when a position is still open,
-so "the close was sent" can never be mistaken for "the position is closed".
-Closing reduces risk, so the dry-run evidence gate does not block it - the
-demo account guard and the live acknowledgement still do.
+positions before and after (including the open time of every position). It
+exits non-zero when a position is still open - of this bot
+(`open_count_after`) or of anybody else (`open_count_after_all`) - so "the
+close was sent" can never be mistaken for "the position is closed". Closing
+reduces risk, so the dry-run evidence gate does not block it - the demo
+account guard and the live acknowledgement still do.
+
+The `e2e` command is the fixed end-to-end flow: one round, then close, and it
+only succeeds when `positions_get()` is empty afterwards.
 
 ---
 
