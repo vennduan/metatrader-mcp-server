@@ -29,7 +29,12 @@ DEMO_TRADE_MODE = 1
 
 def default_client_factory(config: AppConfig) -> Any:
     """Build an ``MT5Client`` from the environment (imported lazily)."""
-    from metatrader_client import MT5Client
+    try:
+        from metatrader_client import MT5Client
+    except ImportError as exc:  # MetaTrader5 is a Windows only package
+        raise ExecutionError(
+            f"the MetaTrader5 Python package is not available: {exc}"
+        ) from exc
 
     execution = config.execution
     login = os.environ.get(execution.login_env, "")

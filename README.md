@@ -403,8 +403,13 @@ against five explicit rules, checks them against a config driven risk engine and
 an order intent to an execution adapter (`dryrun` or `mt5`).
 
 ```bash
-python -m quant_cross run --config config.toml --once     # one dry-run round
-python -m quant_cross --config config.toml --stats         # per model statistics
+# from a checkout (the package is not installed)
+PYTHONPATH=src python -m quant_cross run --config config.toml --once   # one dry-run round
+PYTHONPATH=src python -m quant_cross --config config.toml --stats       # per model statistics
+
+# after `pip install -e .`
+quant-cross run --config config.toml --once
+quant-cross --config config.toml --stats
 ```
 
 Phase 1 is dry-run only - no order is ever sent. See

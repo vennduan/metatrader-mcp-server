@@ -16,6 +16,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from .account import MT5AccountStateProvider, StaticAccountStateProvider
@@ -82,16 +83,50 @@ def _log_writer(log_path: Path):
     return write
 
 
-def _check_demo_guards(config: AppConfig) -> None:
+@dataclass
+class GuardInfo:
+    """What the demo gate decided before the run started (audit trail)."""
+
+    mode: str = "dryrun"
+    demo_gate_overridden: bool = False
+    gate_passed: bool = True
+    signals: int = 0
+    coverage_weeks: float = 0.0
+    messages: List[str] = field(default_factory=list)
+
+    def to_log_dict(self) -> Dict[str, Any]:
+        return {
+            "kind": "guard",
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "mode": self.mode,
+            "demo_gate_overridden": self.demo_gate_overridden,
+            "demo_gate_passed": self.gate_passed,
+            "signals": self.signals,
+            "coverage_weeks": round(self.coverage_weeks, 4),
+            "messages": list(self.messages),
+        }
+
+
+def _check_demo_guards(config: AppConfig, *, allow_unseasoned: bool = False) -> GuardInfo:
     """Apply the guards that must pass before a real (demo) environment.
 
     Runs *before* the terminal is contacted: an operator that does not pass
     the dry-run gate never gets as far as opening a session.
+
+    The gate can be overridden with ``--allow-unseasoned-demo`` (or
+    ``[demo_gate] allow_unseasoned = true``). The override is an explicit,
+    auditable "I know the sample is too small" - it is only honoured for a
+    **demo** environment and it never grants live trading.
+
+    Returns:
+        GuardInfo: the decision, written to the log as its first record.
     """
     breaker = Breaker(config.breaker)
     if config.breaker.enabled:
         breaker.require_clear(context="demo trading")
 
+    # Live trading always needs its own explicit acknowledgement - the
+    # unseasoned override can never grant it.
     if config.execution.live and not config.execution.i_understand_live_risk:
         raise ExecutionGuardError(
             "refusing to start: execution.live is true but "
@@ -101,7 +136,26 @@ def _check_demo_guards(config: AppConfig) -> None:
     gate = config.demo_gate
     report = collect_stats(gate.stats_dir)
     ok, messages = evaluate_demo_gate(report, gate)
-    if not ok:
+    info = GuardInfo(
+        mode=config.execution.mode,
+        demo_gate_overridden=False,
+        gate_passed=ok,
+        signals=report.executed,
+        coverage_weeks=report.coverage_weeks,
+        messages=list(messages),
+    )
+
+    if ok:
+        print(f"demo gate: {'; '.join(messages)}", file=sys.stderr)
+        return info
+
+    override_requested = allow_unseasoned or gate.allow_unseasoned
+    if config.execution.live:
+        raise ExecutionGuardError(
+            "demo gate not satisfied and live trading cannot be overridden: "
+            + "; ".join(messages)
+        )
+    if not override_requested:
         if not gate.skip_allowed:
             raise ExecutionGuardError(
                 "demo gate not satisfied: " + "; ".join(messages)
@@ -110,8 +164,20 @@ def _check_demo_guards(config: AppConfig) -> None:
             "WARNING: demo gate skipped by configuration - " + "; ".join(messages),
             file=sys.stderr,
         )
-    else:
-        print(f"demo gate: {'; '.join(messages)}", file=sys.stderr)
+        info.demo_gate_overridden = True
+        return info
+
+    # Explicit, auditable override: loud warning on stderr and in the log.
+    warning = (
+        "WARNING: THE DEMO GATE WAS OVERRIDDEN - the dry-run history is too short "
+        f"({info.signals} signals over {info.coverage_weeks:.2f} weeks, "
+        f"required {gate.min_signals} over {gate.min_weeks} weeks): "
+        + "; ".join(messages)
+    )
+    print(warning, file=sys.stderr)
+    info.demo_gate_overridden = True
+    info.messages = list(messages) + ["demo gate overridden on explicit request"]
+    return info
 
 
 def run(args: argparse.Namespace) -> int:
@@ -132,9 +198,17 @@ def run(args: argparse.Namespace) -> int:
         # a configured price series lets the dry-run close paper trades offline
         price_provider = ReplayPriceProvider(config)
 
+    guard_info = GuardInfo(mode=config.execution.mode)
+
     if isinstance(adapter, MT5ExecutionAdapter):
         # The gates are checked before the terminal is contacted.
-        _check_demo_guards(config)
+        guard_info = _check_demo_guards(
+            config, allow_unseasoned=bool(getattr(args, "allow_unseasoned_demo", False))
+        )
+        # the guard decision is the first line of the log file - it is written
+        # before the terminal is contacted so the audit trail survives a failed
+        # start
+        writer(guard_info.to_log_dict())
         adapter.start()
         try:
             account_provider = MT5AccountStateProvider(adapter.client, config)
@@ -142,12 +216,23 @@ def run(args: argparse.Namespace) -> int:
         except Exception:
             adapter.stop()
             raise
-    elif Breaker(config.breaker).is_tripped():
+    elif getattr(args, "allow_unseasoned_demo", False):
+        print(
+            "note: --allow-unseasoned-demo is ignored in dryrun mode - the demo gate "
+            'only applies to execution.mode = "demo"',
+            file=sys.stderr,
+        )
+
+    if Breaker(config.breaker).is_tripped():
         print(
             "WARNING: the drawdown breaker is tripped - trading is disabled until a human "
             f"clears {config.breaker.state_file}",
             file=sys.stderr,
         )
+
+    if not isinstance(adapter, MT5ExecutionAdapter):
+        # the guard decision is the first line of the log file
+        writer(guard_info.to_log_dict())
 
     pipeline = QuantCrossPipeline(
         config=config,
@@ -158,6 +243,7 @@ def run(args: argparse.Namespace) -> int:
         portfolio=PortfolioState(),
         breaker=Breaker(config.breaker),
         logger=writer,
+        guard_info=guard_info,
     )
 
     rounds = 1 if args.once else max(0, args.loop)
@@ -210,6 +296,15 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--once", action="store_true", help="run exactly one round")
     mode.add_argument("--loop", type=int, default=0, help="run N rounds")
     run_parser.add_argument("--interval", type=int, default=60, help="seconds between rounds")
+    run_parser.add_argument(
+        "--allow-unseasoned-demo",
+        action="store_true",
+        help=(
+            "start a demo environment even though the dry-run gate is not satisfied "
+            "(demo only, never for live trading; prints a loud warning and is "
+            "recorded in the run log)"
+        ),
+    )
     run_parser.add_argument(
         "--config",
         default=argparse.SUPPRESS,

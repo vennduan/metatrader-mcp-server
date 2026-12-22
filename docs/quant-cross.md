@@ -253,6 +253,7 @@ them (see `configs/quant_cross.env.example`).
 | `[demo_gate] min_weeks` | `4` | minimum dry-run coverage in weeks |
 | `[demo_gate] require_positive` | `true` | win rate and expectancy must be positive |
 | `[demo_gate] skip_allowed` | `false` | allow starting anyway (loud warning) |
+| `[demo_gate] allow_unseasoned` | `false` | explicit, auditable override of the gate (demo only) |
 | `[demo_gate] stats_dir` | `logs/quant_cross` | where the dry-run logs live |
 | `[instruments.<ref>].tick_size` / `contract_size` / `value_per_point` | - | contract specification (engine owned) |
 | `[instruments.<ref>].min_volume` / `volume_step` / `digits` | `0.01` / `0.01` / `5` | broker limits |
@@ -265,16 +266,26 @@ them (see `configs/quant_cross.env.example`).
 
 ```bash
 # one round, dry run, structured JSON on stdout + logs/quant_cross/<ts>.jsonl
-python -m quant_cross run --config config.toml --once
+PYTHONPATH=src python -m quant_cross run --config config.toml --once
 
 # N rounds with a pause in between
-python -m quant_cross run --config config.toml --loop 20 --interval 300
+PYTHONPATH=src python -m quant_cross run --config config.toml --loop 20 --interval 300
 
 # per model statistics (signal count, win rate, expectancy, coverage)
-python -m quant_cross --config config.toml --stats
+PYTHONPATH=src python -m quant_cross --config config.toml --stats
+
+# demo environment whose dry-run history is too short (explicit, audited)
+PYTHONPATH=src python -m quant_cross run --config config.toml --once     --allow-unseasoned-demo
 ```
 
-Without installing the project, prefix with `PYTHONPATH=src`.
+From a checkout the package is not on the import path, so `PYTHONPATH=src` is
+required. After `pip install -e .` the console script `quant-cross` does the
+same thing:
+
+```bash
+quant-cross run --config config.toml --once
+quant-cross --config config.toml --stats
+```
 
 The JSON log record contains: the two strategies, the cross verdict (with the
 reasons), the risk decision (with every rule), the intent and the execution
@@ -324,9 +335,34 @@ gpt               61        61     35       18        8     0.660       0.412
 deepseek          61        61     33       20        8     0.623       0.298
 ```
 
-`skip_allowed = true` lets an operator start anyway, but the CLI prints a
-loud warning. The rule and the code comment say the same thing: this is a
-manual override, not a feature.
+### Overriding the gate (explicit, auditable, demo only)
+
+The four week / fifty signal evidence bar cannot exist on day one, so the gate
+can be overridden - but only in the open:
+
+```bash
+PYTHONPATH=src python -m quant_cross run --config config.toml --once --allow-unseasoned-demo
+```
+
+or permanently in the config file:
+
+```toml
+[demo_gate]
+allow_unseasoned = true
+```
+
+What the override does - and what it does **not** do:
+
+| | behaviour |
+|---|---|
+| scope | only `execution.mode = "demo"`; in dry-run the flag is ignored (a note is printed) |
+| start-up | a loud `WARNING: THE DEMO GATE WAS OVERRIDDEN ...` on stderr |
+| log | the run log starts with a `kind = "guard"` record carrying `demo_gate_overridden = true` plus the signal count and the week coverage that was measured at that moment; every round record repeats `demo_gate_overridden` and the same numbers |
+| live trading | **never** bypassed: `live = true` without `i_understand_live_risk = true` is refused, and live trading additionally refuses to start on an unseasoned override |
+| breaker | the monthly drawdown breaker is not affected by the override |
+
+The override does not cancel the gate, it turns a hard refusal into an
+explicit, auditable, informed release.
 
 ---
 

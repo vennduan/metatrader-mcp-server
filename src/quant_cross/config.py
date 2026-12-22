@@ -150,6 +150,7 @@ class DemoGateConfig:
 
     enabled: bool = True
     skip_allowed: bool = False
+    allow_unseasoned: bool = False
     min_signals: int = 50
     min_weeks: int = 4
     require_positive: bool = True
@@ -424,6 +425,7 @@ def config_from_dict(data: Dict[str, Any], *, source_path: Optional[str] = None)
     demo_gate = DemoGateConfig(
         enabled=bool(gate_raw.get("enabled", True)),
         skip_allowed=bool(gate_raw.get("skip_allowed", False)),
+        allow_unseasoned=bool(gate_raw.get("allow_unseasoned", False)),
         min_signals=_as_int(gate_raw.get("min_signals", 50), "[demo_gate] min_signals"),
         min_weeks=_as_int(gate_raw.get("min_weeks", 4), "[demo_gate] min_weeks"),
         require_positive=bool(gate_raw.get("require_positive", True)),

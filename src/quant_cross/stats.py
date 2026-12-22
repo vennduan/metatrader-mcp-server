@@ -166,6 +166,9 @@ def collect_stats(stats_dir: str | Path) -> StatsReport:
     report = StatsReport(source_dir=str(directory))
 
     for record in records:
+        if record.get("kind") == "guard":
+            # the guard decision is written as the first line of the log
+            continue
         if record.get("kind") == "closure":
             _count_closure(report, record)
             continue

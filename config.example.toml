@@ -111,6 +111,9 @@ state_file = "logs/breaker_state.json"
 [demo_gate]
 enabled = true
 skip_allowed = false
+# Explicit, auditable override: start a demo environment even though the
+# dry-run history is too short. Never applies to live trading.
+allow_unseasoned = false
 min_signals = 50
 min_weeks = 4
 require_positive = true

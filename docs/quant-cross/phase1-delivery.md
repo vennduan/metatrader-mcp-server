@@ -12,9 +12,15 @@
 
 ```
 $ python -m pytest tests/quant_cross -q
-........................................................................ [ 83%]
-..............                                                           [100%]
-86 passed in 0.34s
+........................................................................ [ 76%]
+......................                                                   [100%]
+============================== warnings summary ===============================
+tests/quant_cross/test_demo_gate.py::test_the_guard_record_is_written_even_when_the_demo_start_fails
+  C:\Users\Venn\AppData\Local\Programs\Python\Python312\Lib\site-packages\dateutil\tz\tz.py:37: DeprecationWarning: datetime.datetime.utcfromtimestamp() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.fromtimestamp(timestamp, datetime.UTC).
+    EPOCH = datetime.datetime.utcfromtimestamp(0)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+94 passed, 1 warning in 0.93s
 ```
 
 ### 1.2 全仓库 `pytest -q`（与本次改动无关的既有失败）
@@ -42,7 +48,7 @@ ERROR tests/metatrader_client/test_history.py
 ERROR tests/metatrader_client/test_market.py
 ERROR tests/metatrader_client/test_order.py
 !!!!!!!!!!!!!!!!!!! Interrupted: 5 errors during collection !!!!!!!!!!!!!!!!!!!
-1 warning, 5 errors in 2.70s
+1 warning, 5 errors in 1.30s
 ```
 
 既有 5 个 collection error 与本次改动无关：本机没有安装本项目（`pip install -e .` 未做），所以报 `No module named 'metatrader_client'`；加 `PYTHONPATH=src` 后变成 `No module named 'MetaTrader5'`（本机无 MetaTrader5 终端包）。两者都发生在上游测试模块的 import 阶段。`quant_cross` 把 MT5 的 import 全部做成惰性，因此它的 86 个测试不受影响。
@@ -448,18 +454,14 @@ CLOSURE  6ba03183ba9a5db3 win r=1.136 models=['gpt','deepseek']
 
 ```
 source     : logs\quant_cross
-rounds     : 1 (executed 1)
-coverage   : 0.00 weeks (2026-12-22T18:33:38.613544+00:00 .. 2026-12-22T18:33:38.613544+00:00)
+rounds     : 0 (executed 0)
+coverage   : 0.00 weeks (- .. -)
 
 model         signals  produced  wins  losses  pending  win_rate  expectancy
-deepseek            1         1     0       0        1         -           -
-gpt                 1         1     0       0        1         -           -
 
 demo gate: FAIL
-  - only 1 dry-run signals, need >= 50
+  - only 0 dry-run signals, need >= 50
   - dry-run history covers 0.00 weeks, need >= 4
-  - deepseek: no resolved dry-run outcomes yet
-  - gpt: no resolved dry-run outcomes yet
 ```
 
 ---
@@ -552,5 +554,65 @@ demo gate: FAIL
 2. **`.env.example` 未改**：当前沙箱对 `.env*` 路径的读写权限被拒，为不越权改不了上游文件，改为新增 `configs/quant_cross.env.example`（只放键名）并在文档中说明。
 3. **SL 偏差口径**：口径原文是「|SL1-SL2| / 均值 ≤ 30%」。按字面套在价格上（EURUSD ≈ 1.1）几乎恒真、没有约束力，因此实现按**止损距离**（ATR 倍数 × ATR）计算相对偏差、同一个 30% 阈值，理由写在 `docs/quant-cross.md` 与代码注释里；如投资线坚持按字面价格算，改一行即可。
 4. **`valid_until` 重叠**：按「K 线根数 TTL」实现 —— 窗口 = `[data_asof, data_asof + valid_until × 周期分钟数]`，两个窗口必须相交且未过期。
-5. **demo 门槛当前必然不通过**：dry-run 的胜率需要纸面平仓，`[pricing] price_series` 提供了离线回放路径（已跑通：1 笔 win，R=1.136）；真实门槛还要求 ≥50 笔 / ≥4 周 / 胜率与期望为正，样本不足时 demo 模式直接拒绝启动（`skip_allowed=true` 才可强推并打警告）。
+5. **demo 门槛**：真实门槛是 ≥50 笔 / ≥4 周 / 胜率与期望为正，样本不足时 demo 模式默认直接拒绝启动；现在可以用 `--allow-unseasoned-demo`（或 `[demo_gate] allow_unseasoned = true`）显式、可审计地放行（见第 7 节），live 不受此开关影响。dry-run 的胜率需要纸面平仓，`[pricing] price_series` 提供了离线回放路径（已跑通：1 笔 win，R=1.136）。
 6. **0.5 % 风险档位未自动化**：按口径写成注释与文档 —— 累计 ≥100 笔双模型一致 dryrun 且期望为正后，才**人工**把 `risk_per_trade_pct` 改成 0.5，代码不自动升级。
+
+---
+
+## 7. demo 门槛的显式覆盖（本次追加）
+
+新增 `--allow-unseasoned-demo`（等价于 `[demo_gate] allow_unseasoned = true`），只对 `mode=demo` 生效：
+
+| 要求 | 实现 |
+|---|---|
+| 启动显著警告 | stderr 打印 `WARNING: THE DEMO GATE WAS OVERRIDDEN ...`；日志**首行**是 `kind="guard"` 记录 |
+| 日志记录 | 首行含 `demo_gate_overridden=true` + 当时的 `signals` / `coverage_weeks`；每一轮记录也重复 `demo_gate_overridden` 与同两个数字 |
+| live 不可绕过 | `live=true` 缺 `i_understand_live_risk` 一律拒绝；`live=true` 时即使样本不足也拒绝用覆盖放行 |
+
+### 7.1 指定的命令（mock + dryrun，MT5 未就绪不等待）
+
+```
+$ PYTHONPATH=src python -m quant_cross run --once --config config.example.toml --allow-unseasoned-demo
+{"ts": "2026-12-22T18:37:35.655683+00:00", "round": 1, "mode": "dryrun", "symbol": "EURUSD", "timeframe": "H1", "strategies": {"gpt": {"model": "gpt", "ok": true, "strategy": {"signal_id": "gpt-EURUSD-H1-20261223T0900-a1", "symbol": "EURUSD", "timeframe": "H1", "direction": "long", "entry_rules": "Buy on the close of the H1 candle above the 20-period EMA with rising momentum", "sl_atr_mult": 2.0, "tp_atr_mult": 2.5, "valid_until": 12, "time_stop_bars": 8, "invalidation_condition": "Close below the 50 period EMA", "prohibited_windows": ["ECB release 14:15 CET", "daily rollover 21:00-21:05 UTC"], "correlation_group": "EURUSD_MAJOR", "confidence": 0.72, "rationale": "Trend continuation after a pullback into the 20 EMA, with the daily bias still up and volatility compressed near the 1.0850 support shelf.", "data_asof": "2026-12-23T09:00:00Z", "instrument_meta_ref": "EURUSD", "mode": "dryrun"}, "error": null}, "deepseek": {"model": "deepseek", "ok": true, "strategy": {"signal_id": "deepseek-EURUSD-H1-20261223T0900-b7", "symbol": "EURUSD", "timeframe": "H1", "direction": "long", "entry_rules": "Enter long when the hourly close breaks the previous swing high and the ATR stays above its 20 bar average", "sl_atr_mult": 2.2, "tp_atr_mult": 2.6, "valid_until": 12, "time_stop_bars": 8, "invalidation_condition": "Break of the 1.0850 session low", "prohibited_windows": ["US payroll release", "Friday rollover 21:00-21:05 UTC"], "correlation_group": "EURUSD_MAJOR", "confidence": 0.68, "rationale": "A break of the prior range high with expanding range volatility favours continuation into the next session, and no major release falls inside the next few hours.", "data_asof": "2026-12-23T09:00:00Z", "instrument_meta_ref": "EURUSD", "mode": "dryrun"}, "error": null}}, "cross": {"agreed": true, "direction": "long", "confidence": 0.68, "reasons": [], "details": {"models": {"first": {"signal_id": "gpt-EURUSD-H1-20261223T0900-a1", "direction": "long", "sl_atr_mult": 2.0, "tp_atr_mult": 2.5, "confidence": 0.72, "correlation_group": "EURUSD_MAJOR", "valid_until": 12, "data_asof": "2026-12-23T09:00:00Z", "rationale": "Trend continuation after a pullback into the 20 EMA, with the daily bias still up and volatility compressed near the 1.0850 support shelf."}, "second": {"signal_id": "deepseek-EURUSD-H1-20261223T0900-b7", "direction": "long", "sl_atr_mult": 2.2, "tp_atr_mult": 2.6, "confidence": 0.68, "correlation_group": "EURUSD_MAJOR", "valid_until": 12, "data_asof": "2026-12-23T09:00:00Z", "rationale": "A break of the prior range high with expanding range volatility favours continuation into the next session, and no major release falls inside the next few hours."}}, "sl_prices": {"first": 1.096, "second": 1.0956000000000001}, "sl_deviation": 0.09523809523809527, "sl_deviation_basis": "stop distance (ATR multiple x ATR)", "windows": {"first": ["2026-12-23T09:00:00+00:00", "2026-12-23T21:00:00+00:00"], "second": ["2026-12-23T09:00:00+00:00", "2026-12-23T21:00:00+00:00"]}, "rationale_similarity": 0.29152542372881357}, "review": null, "levels": {"sl_mult": 2.2, "tp_mult": 2.5, "sl_price": 1.0956000000000001, "tp_price": 1.105, "sl_distance": 0.0044, "tp_distance": 0.005}}, "risk": {"allowed": true, "risk_pct": 0.25, "risk_amount": 25.0, "reason": "all limits passed", "rules": [{"name": "min_confidence", "passed": true, "detail": "confidence=0.72 vs min=0.6"}, {"name": "max_open_positions", "passed": true, "detail": "open_positions=0 vs max=3"}, {"name": "max_open_risk", "passed": true, "detail": "open_risk=0.0000% + trade=0.2500% vs max=1.5000%"}, {"name": "correlation_group", "passed": true, "detail": "correlation_group=EURUSD_MAJOR open=0 vs max=1"}, {"name": "max_daily_loss", "passed": true, "detail": "used=0.0000% + trade=0.2500% vs max=1.0000%"}, {"name": "max_weekly_loss", "passed": true, "detail": "used=0.0000% + trade=0.2500% vs max=2.0000%"}, {"name": "max_monthly_drawdown", "passed": true, "detail": "used=0.0000% + trade=0.2500% vs max=4.0000%"}, {"name": "max_trades_per_round", "passed": true, "detail": "trades_this_round=0 vs max=1"}]}, "intent": {"signal_id": "6ba03183ba9a5db3", "symbol": "EURUSD", "direction": "long", "order_type": "BUY", "volume": 0.05, "price": 1.1, "stop_loss": 1.0956000000000001, "take_profit": 1.105, "risk_pct": 0.25, "risk_amount": 25.0, "stop_distance": 0.0044, "atr": 0.002, "correlation_group": "EURUSD_MAJOR", "comment": "quant_cross", "magic": 20251223, "meta": {"model_signal_ids": ["gpt-EURUSD-H1-20261223T0900-a1", "deepseek-EURUSD-H1-20261223T0900-b7"], "models": ["gpt", "deepseek"], "sl_atr_mults": [2.0, 2.2], "tp_atr_mults": [2.5, 2.6], "valid_until": [12, 12], "time_stop_bars": [8, 8], "prohibited_windows": [["ECB release 14:15 CET", "daily rollover 21:00-21:05 UTC"], ["US payroll release", "Friday rollover 21:00-21:05 UTC"]], "invalidation_conditions": ["Close below the 50 period EMA", "Break of the 1.0850 session low"], "confidences": [0.72, 0.68]}}, "execution": {"ok": true, "mode": "dryrun", "detail": "DRY RUN - no order sent: BUY 0.05 EURUSD @ 1.1 sl=1.0956000000000001 tp=1.105", "intent": {"signal_id": "6ba03183ba9a5db3", "symbol": "EURUSD", "direction": "long", "order_type": "BUY", "volume": 0.05, "price": 1.1, "stop_loss": 1.0956000000000001, "take_profit": 1.105, "risk_pct": 0.25, "risk_amount": 25.0, "stop_distance": 0.0044, "atr": 0.002, "correlation_group": "EURUSD_MAJOR", "comment": "quant_cross", "magic": 20251223, "meta": {"model_signal_ids": ["gpt-EURUSD-H1-20261223T0900-a1", "deepseek-EURUSD-H1-20261223T0900-b7"], "models": ["gpt", "deepseek"], "sl_atr_mults": [2.0, 2.2], "tp_atr_mults": [2.5, 2.6], "valid_until": [12, 12], "time_stop_bars": [8, 8], "prohibited_windows": [["ECB release 14:15 CET", "daily rollover 21:00-21:05 UTC"], ["US payroll release", "Friday rollover 21:00-21:05 UTC"]], "invalidation_conditions": ["Close below the 50 period EMA", "Break of the 1.0850 session low"], "confidences": [0.72, 0.68]}}, "response": {"simulated": true, "intent": {"signal_id": "6ba03183ba9a5db3", "symbol": "EURUSD", "direction": "long", "order_type": "BUY", "volume": 0.05, "price": 1.1, "stop_loss": 1.0956000000000001, "take_profit": 1.105, "risk_pct": 0.25, "risk_amount": 25.0, "stop_distance": 0.0044, "atr": 0.002, "correlation_group": "EURUSD_MAJOR", "comment": "quant_cross", "magic": 20251223, "meta": {"model_signal_ids": ["gpt-EURUSD-H1-20261223T0900-a1", "deepseek-EURUSD-H1-20261223T0900-b7"], "models": ["gpt", "deepseek"], "sl_atr_mults": [2.0, 2.2], "tp_atr_mults": [2.5, 2.6], "valid_until": [12, 12], "time_stop_bars": [8, 8], "prohibited_windows": [["ECB release 14:15 CET", "daily rollover 21:00-21:05 UTC"], ["US payroll release", "Friday rollover 21:00-21:05 UTC"]], "invalidation_conditions": ["Close below the 50 period EMA", "Break of the 1.0850 session low"], "confidences": [0.72, 0.68]}}}}, "outcome": "executed", "reason": "executed", "result": {"status": "pending", "r_multiple": null}, "demo_gate_overridden": false, "demo_gate": {"passed": true, "signals": 0, "coverage_weeks": 0.0}, "instrument": "EURUSD", "account": {"equity": 10000.0, "open_positions": 0, "open_risk_pct": 0.0, "open_correlation_groups": [], "daily_loss_pct": 0.0, "weekly_loss_pct": 0.0, "monthly_drawdown_pct": 0.0}}
+```
+
+stderr：
+
+```
+note: --allow-unseasoned-demo is ignored in dryrun mode - the demo gate only applies to execution.mode = "demo"
+logs written to logs\quant_cross\20261222T183735.jsonl
+exit=0
+```
+
+日志首行（dryrun，覆盖不适用）：
+
+```
+{"kind": "guard", "ts": "2026-12-22T18:37:35.655683+00:00", "mode": "dryrun", "demo_gate_overridden": false, "demo_gate_passed": true, "signals": 0, "coverage_weeks": 0.0, "messages": []}
+```
+
+### 7.2 同一开关在 `mode=demo` 下的真实行为（本机无 MT5 终端/账号，止步于连接）
+
+```
+$ PYTHONPATH=src python -m quant_cross run --once --config config.demo.toml --allow-unseasoned-demo
+WARNING: THE DEMO GATE WAS OVERRIDDEN - the dry-run history is too short (0 signals over 0.00 weeks, required 50 over 4 weeks): only 0 dry-run signals, need >= 50; dry-run history covers 0.00 weeks, need >= 4
+error: MT5 credentials missing: set LOGIN/PASSWORD/SERVER
+exit=1
+```
+
+日志首行（覆盖已落盘，起点失败也不丢审计线索）：
+
+```
+{"kind": "guard", "ts": "2026-12-22T18:37:36.457549+00:00", "mode": "demo", "demo_gate_overridden": true, "demo_gate_passed": false, "signals": 0, "coverage_weeks": 0.0, "messages": ["only 0 dry-run signals, need >= 50", "dry-run history covers 0.00 weeks, need >= 4", "demo gate overridden on explicit request"]}
+```
+
+### 7.3 入口写法
+
+纯环境里 `python -m quant_cross` 会 `No module named`，两种写法都写进了 README 与 `docs/quant-cross.md`：
+
+```
+PYTHONPATH=src python -m quant_cross run --config config.toml --once     # 未安装时的写法
+quant-cross run --config config.toml --once                             # pip install -e . 之后的 console script
+```
+
+（`pyproject.toml` 新增 `[project.scripts] quant-cross = "quant_cross.cli:main"`。）
+

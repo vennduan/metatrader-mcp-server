@@ -69,6 +69,7 @@ class QuantCrossPipeline:
         portfolio: Optional[PortfolioState] = None,
         breaker: Optional[Breaker] = None,
         logger: Optional[Logger] = None,
+        guard_info: Optional[Any] = None,
     ) -> None:
         self.config = config
         self.clients = clients
@@ -78,6 +79,7 @@ class QuantCrossPipeline:
         self.portfolio = portfolio or PortfolioState()
         self.breaker = breaker or Breaker(config.breaker)
         self.logger = logger
+        self.guard_info = guard_info
         self.round_index = 0
 
     # ------------------------------------------------------------------ round
@@ -99,6 +101,16 @@ class QuantCrossPipeline:
             "outcome": "failed",
             "reason": "",
             "result": {"status": "none", "r_multiple": None},
+            "demo_gate_overridden": bool(
+                getattr(self.guard_info, "demo_gate_overridden", False)
+            ),
+            "demo_gate": {
+                "passed": bool(getattr(self.guard_info, "gate_passed", True)),
+                "signals": int(getattr(self.guard_info, "signals", 0)),
+                "coverage_weeks": round(
+                    float(getattr(self.guard_info, "coverage_weeks", 0.0)), 4
+                ),
+            },
         }
 
         # 0. close paper trades that hit their stop or their target ---------
