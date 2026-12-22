@@ -1,0 +1,23 @@
+{
+  "signal_id": "gpt-EURUSD-H1-20251223T0900-a1",
+  "symbol": "EURUSD",
+  "timeframe": "H1",
+  "direction": "long",
+  "entry_rules": "Buy on the close of the H1 candle above the 20 period EMA while the ATR stays above its 20 bar average",
+  "sl_atr_mult": 2.0,
+  "tp_atr_mult": 2.5,
+  "valid_until": 12,
+  "time_stop_bars": 8,
+  "invalidation_condition": "Hourly close below the 50 period EMA",
+  "prohibited_windows": [
+    "ECB rate decision 14:15 CET",
+    "US payroll release 13:30 UTC",
+    "daily rollover 21:00-21:05 UTC"
+  ],
+  "correlation_group": "EURUSD_MAJOR",
+  "confidence": 0.72,
+  "rationale": "Trend continuation after a pullback into the 20 EMA, with the daily bias still up and volatility compressed near the 1.0850 support shelf.",
+  "data_asof": "2025-12-23T09:00:00Z",
+  "instrument_meta_ref": "EURUSD",
+  "mode": "dryrun"
+}

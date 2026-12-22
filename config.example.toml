@@ -1,0 +1,132 @@
+# quant_cross - example configuration (phase 1, dry run)
+#
+# Copy to config.toml and adjust. Never put API keys or broker credentials in
+# this file: only the *names* of the environment variables that hold them.
+
+[general]
+symbol = "EURUSD"
+timeframe = "H1"
+log_dir = "logs"
+# Fixed clock for reproducible dry runs; leave empty to use the real clock.
+asof = "2026-12-23T10:00:00Z"
+context = ""
+
+# ---------------------------------------------------------------- models ----
+# Two legs of the cross validation. provider = "mock" replays a local file
+# (offline), provider = "openai" talks to any OpenAI compatible endpoint.
+
+[llm.gpt]
+provider = "mock"
+model = "gpt-4o-mini"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+temperature = 0.0
+timeout = 60.0
+mock_response_files = ["configs/mock_gpt/1.json", "configs/mock_gpt/2.json", "configs/mock_gpt/3.json"]
+
+[llm.deepseek]
+provider = "mock"
+model = "deepseek-chat"
+base_url = "https://api.deepseek.com/v1"
+api_key_env = "DEEPSEEK_API_KEY"
+temperature = 0.0
+timeout = 60.0
+mock_response_files = ["configs/mock_deepseek/1.json", "configs/mock_deepseek/2.json", "configs/mock_deepseek/3.json"]
+
+# ------------------------------------------------------------------ risk ----
+# Defaults follow the trading desk mandate (0.25 % per trade, -1 % daily,
+# -2 % weekly, -4 % monthly, 3 concurrent positions, 1.5 % open risk).
+# Raising risk_per_trade_pct to 0.5 requires >= 100 dry-run cross validated
+# signals with a positive expectancy - it is a manual change, never automatic.
+
+[risk]
+risk_per_trade_pct = 0.25
+max_daily_loss_pct = 1.0
+max_weekly_loss_pct = 2.0
+max_monthly_drawdown_pct = 4.0
+max_open_positions = 3
+max_open_risk_pct = 1.5
+max_positions_per_correlation_group = 1
+min_confidence = 0.6
+max_trades_per_round = 1
+
+# ----------------------------------------------------------------- cross ----
+
+[cross]
+require_agreement = true
+max_sl_deviation_pct = 0.30
+max_rationale_similarity = 0.90
+adversarial_review = false
+reviewer = "gpt"
+
+# ------------------------------------------------------------- execution ----
+# mode = "dryrun"  -> nothing is ever sent to the broker
+# mode = "demo"    -> MT5 demo account, still guarded (see docs/quant-cross.md)
+
+[execution]
+mode = "dryrun"
+live = false
+i_understand_live_risk = false
+comment = "quant_cross"
+magic = 20251223
+deviation = 20
+login_env = "LOGIN"
+password_env = "PASSWORD"
+server_env = "SERVER"
+path_env = "MT5_PATH"
+
+# ------------------------------------------------------------- pricing ------
+# Optional price series for the dry-run: one step per round. It lets the
+# paper trades close (win / loss) offline so the statistics have outcomes.
+# Comment the table out to use the static entry_price of the instrument.
+
+[pricing]
+#price_series = { EURUSD = [1.10000, 1.10200, 1.10400, 1.10550] }
+
+# --------------------------------------------------------------- account ----
+# Static numbers used by the dry-run pipeline. The demo adapter reads the
+# equity from the terminal instead.
+
+[account]
+equity = 10000.0
+open_positions = 0
+open_risk_pct = 0.0
+open_correlation_groups = []
+daily_loss_pct = 0.0
+weekly_loss_pct = 0.0
+monthly_drawdown_pct = 0.0
+
+# --------------------------------------------------------------- breaker ----
+# The monthly drawdown breaker writes this file when it trips. Clearing it
+# requires a human.
+
+[breaker]
+enabled = true
+state_file = "logs/breaker_state.json"
+
+# ------------------------------------------------------------- demo_gate ----
+# A demo environment may only start after >= 50 dry-run cross validated
+# signals over >= 4 weeks with a positive win rate and expectancy.
+
+[demo_gate]
+enabled = true
+skip_allowed = false
+min_signals = 50
+min_weeks = 4
+require_positive = true
+stats_dir = "logs/quant_cross"
+
+# ----------------------------------------------------------- instruments ----
+# Engine side instrument table. A model may only name a profile through
+# "instrument_meta_ref" - it never states tick size, lot size or contract size.
+
+[instruments.EURUSD]
+symbol = "EURUSD"
+tick_size = 0.00001
+contract_size = 100000
+value_per_point = 1.0
+min_volume = 0.01
+volume_step = 0.01
+digits = 5
+atr = 0.002
+entry_price = 1.10000

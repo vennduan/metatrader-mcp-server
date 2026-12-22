@@ -1,0 +1,22 @@
+{
+  "signal_id": "deepseek-EURUSD-H1-20261223T0900-b7",
+  "symbol": "EURUSD",
+  "timeframe": "H1",
+  "direction": "long",
+  "entry_rules": "Enter long when the hourly close breaks the previous swing high and the ATR stays above its 20 bar average",
+  "sl_atr_mult": 2.2,
+  "tp_atr_mult": 2.6,
+  "valid_until": 12,
+  "time_stop_bars": 8,
+  "invalidation_condition": "Break of the 1.0850 session low",
+  "prohibited_windows": [
+    "US payroll release",
+    "Friday rollover 21:00-21:05 UTC"
+  ],
+  "correlation_group": "EURUSD_MAJOR",
+  "confidence": 0.68,
+  "rationale": "A break of the prior range high with expanding range volatility favours continuation into the next session, and no major release falls inside the next few hours.",
+  "data_asof": "2026-12-23T09:00:00Z",
+  "instrument_meta_ref": "EURUSD",
+  "mode": "dryrun"
+}

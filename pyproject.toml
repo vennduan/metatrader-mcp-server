@@ -46,7 +46,7 @@ dependencies = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["metatrader_mcp*", "metatrader_client*", "metatrader_openapi*", "metatrader_quote*"]
+include = ["metatrader_mcp*", "metatrader_client*", "metatrader_openapi*", "metatrader_quote*", "quant_cross*"]
 
 [project.urls]
 "Homepage" = "https://github.com/ariadng/metatrader-mcp-server"

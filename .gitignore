@@ -40,6 +40,11 @@ Thumbs.db
 # Logs
 *.log
 
+# quant_cross run artifacts (local only)
+config.toml
+logs/quant_cross/
+logs/breaker_state.json
+
 # Test Reports
 /tests/reports/*.md
 
