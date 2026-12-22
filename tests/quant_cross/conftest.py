@@ -85,6 +85,13 @@ BASE_CONFIG: Dict[str, Any] = {
 }
 
 
+@pytest.fixture(autouse=True)
+def clean_mt5_env(monkeypatch):
+    """Keep the suite hermetic: no ambient broker credentials."""
+    for name in ("LOGIN", "PASSWORD", "SERVER", "MT5_PATH"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def config_dict() -> Dict[str, Any]:
     return copy.deepcopy(BASE_CONFIG)
