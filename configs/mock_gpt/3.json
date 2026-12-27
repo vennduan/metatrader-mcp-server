@@ -1,0 +1,22 @@
+{
+  "signal_id": "gpt-EURUSD-H1-20261223T1100-a3",
+  "symbol": "EURUSD",
+  "timeframe": "H1",
+  "direction": "long",
+  "entry_rules": "Buy on the close of the H1 candle above the 20-period EMA with rising momentum",
+  "sl_atr_mult": 2.1,
+  "tp_atr_mult": 2.7,
+  "valid_until": 12,
+  "time_stop_bars": 8,
+  "invalidation_condition": "Close below the 50 period EMA",
+  "prohibited_windows": [
+    "ECB release 14:15 CET",
+    "daily rollover 21:00-21:05 UTC"
+  ],
+  "correlation_group": "EURUSD_MAJOR",
+  "confidence": 0.72,
+  "rationale": "Momentum carry after the London fix, where the pair usually resumes its intraday drift once the fix flow has cleared.",
+  "data_asof": "2026-12-23T09:00:00Z",
+  "instrument_meta_ref": "EURUSD",
+  "mode": "dryrun"
+}

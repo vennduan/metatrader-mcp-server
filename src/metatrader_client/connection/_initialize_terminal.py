@@ -35,14 +35,21 @@ def _initialize_terminal(connection):
     while retries < connection.max_retries:
         jitter = random.uniform(0, 0.5)
         try:
-            result = mt5.initialize(
-                path=connection.path,
-                login=connection.login,
-                password=connection.password,
-                server=connection.server,
-                timeout=connection.timeout,
-                portable=connection.portable
-            )
+            init_kwargs = {
+                "login": connection.login,
+                "password": connection.password,
+                "server": connection.server,
+                "timeout": connection.timeout,
+                "portable": connection.portable
+            }
+            # The MetaTrader5 API rejects an explicit path of None with
+            # "Invalid \"path\" argument" (-2), so the path is only passed when
+            # one was actually found. Without a path the API auto-detects the
+            # terminal, which also avoids the -10003 "Process create failed"
+            # error on installations whose path contains a space.
+            if connection.path:
+                init_kwargs["path"] = connection.path
+            result = mt5.initialize(**init_kwargs)
             if result:
                 return True
             error_code, error_message = connection._get_last_error()

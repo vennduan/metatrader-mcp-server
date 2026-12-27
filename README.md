@@ -32,6 +32,7 @@
 - [Usage Examples](#-usage-examples)
 - [Available Operations](#-available-operations)
 - [WebSocket Quote Server](#-websocket-quote-server)
+- [Quant Cross](#-quant-cross-dual-model-strategy-validation)
 - [Advanced Configuration](#-advanced-configuration)
 - [Roadmap](#%EF%B8%8F-roadmap)
 - [Development](#%EF%B8%8F-development)
@@ -394,6 +395,29 @@ asyncio.run(main())
 
 ---
 
+## 🧪 Quant Cross (dual model strategy validation)
+
+`src/quant_cross/` is an independent package that lets two language models (GPT and DeepSeek)
+produce a structured trading signal for the same instrument, cross validates the two signals
+against five explicit rules, checks them against a config driven risk engine and only then hands
+an order intent to an execution adapter (`dryrun` or `mt5`).
+
+```bash
+# from a checkout (the package is not installed)
+PYTHONPATH=src python -m quant_cross run --config config.toml --once   # one dry-run round
+PYTHONPATH=src python -m quant_cross --config config.toml --stats       # per model statistics
+
+# after `pip install -e .`
+quant-cross run --config config.toml --once
+quant-cross --config config.toml --stats
+```
+
+Phase 1 is dry-run only - no order is ever sent. See
+**[docs/quant-cross.md](docs/quant-cross.md)** for the architecture, the risk limits and the
+guards that must be passed before a real environment may be used.
+
+---
+
 ## 💡 Usage Examples
 
 ### With Claude Desktop
@@ -698,6 +722,7 @@ Contributions are welcome! Here's how you can help:
 - **[Developer Documentation](docs/README.md)** - Detailed technical docs
 - **[API Reference](docs/api-reference.md)** - Complete API documentation
 - **[Examples](docs/examples/)** - Code examples and tutorials
+- **[Quant Cross](docs/quant-cross.md)** - Dual model cross validation trading pipeline
 - **[Roadmap](docs/roadmap/version-checklist.md)** - Feature development timeline
 
 ---
