@@ -13,6 +13,8 @@ from quant_cross.execution.dryrun import DryRunExecutionAdapter
 from quant_cross.execution.mt5 import MT5ExecutionAdapter
 from quant_cross.sizing import compute_volume
 
+NEWLINE_MARKER = chr(10) + "owner: Venn"
+
 
 def _intent(**overrides):
     from quant_cross.execution.base import OrderIntent
@@ -222,6 +224,55 @@ def test_mt5_adapter_refuses_live_without_acknowledgement(config_dict):
     with pytest.raises(ExecutionGuardError) as excinfo:
         adapter.start()
     assert "i_understand_live_risk" in str(excinfo.value)
+
+
+def test_mt5_adapter_refuses_live_with_acknowledgement_but_no_authorization(config_dict):
+    config = _mt5_config(config_dict, live=True, i_understand_live_risk=True)
+    adapter = MT5ExecutionAdapter(
+        config=config,
+        client_factory=lambda cfg: FakeClient(),
+        order_sender=lambda adapter, intent: {"success": True, "message": "ok"},
+    )
+    with pytest.raises(ExecutionGuardError) as excinfo:
+        adapter.start()
+    assert "written owner authorization" in str(excinfo.value)
+
+
+def test_mt5_adapter_refuses_live_authorization_file_without_the_marker(config_dict, tmp_path):
+    authorization = tmp_path / "live_authorization.txt"
+    authorization.write_text("not a signed authorization", encoding="utf-8")
+    config = _mt5_config(
+        config_dict,
+        live=True,
+        i_understand_live_risk=True,
+        live_authorization_file=str(authorization),
+    )
+    adapter = MT5ExecutionAdapter(
+        config=config,
+        client_factory=lambda cfg: FakeClient(),
+        order_sender=lambda adapter, intent: {"success": True, "message": "ok"},
+    )
+    with pytest.raises(ExecutionGuardError) as excinfo:
+        adapter.start()
+    assert "AUTHORIZED_FOR_LIVE_TRADING" in str(excinfo.value)
+
+
+def test_mt5_adapter_passes_the_live_triple_gate_with_written_authorization(config_dict, tmp_path):
+    authorization = tmp_path / "live_authorization.txt"
+    authorization.write_text("AUTHORIZED_FOR_LIVE_TRADING" + NEWLINE_MARKER, encoding="utf-8")
+    config = _mt5_config(
+        config_dict,
+        live=True,
+        i_understand_live_risk=True,
+        live_authorization_file=str(authorization),
+    )
+    adapter = MT5ExecutionAdapter(
+        config=config,
+        client_factory=lambda cfg: FakeClient(trade_mode=TRADE_MODE_DEMO),
+        order_sender=lambda adapter, intent: {"success": True, "message": "ok"},
+    )
+    adapter.start()
+    adapter.stop()
 
 
 def test_mt5_adapter_starts_on_a_demo_account_and_sends_the_order(config_dict):

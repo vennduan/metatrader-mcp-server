@@ -2,8 +2,10 @@
 
 Three hard guards are evaluated when the adapter starts:
 
-1. ``live = true`` requires ``i_understand_live_risk = true`` in the config.
-   Both must be present - one without the other refuses to start.
+1. Live trading is a triple gate: ``live = true`` requires
+   ``i_understand_live_risk = true`` in the config AND the owner's written
+   authorization file (``live_authorization_file``, containing the marker
+   ``AUTHORIZED_FOR_LIVE_TRADING``). Any one missing refuses to start.
 2. The connected account MUST be a demo account
    (``ACCOUNT_TRADE_MODE_DEMO``, which is **0** - contest is 1 and real is 2).
    Contest and real accounts are rejected before a single order is sent, each
@@ -101,6 +103,47 @@ TRADE_RETCODE_DONE = 10009
 TRADE_RETCODE_INVALID_FILL = 10030
 TRADE_RETCODE_AUTOTRADE_DISABLED = 10027
 
+#: Marker the owner's written live-trading authorization file must contain.
+LIVE_AUTHORIZATION_MARKER = "AUTHORIZED_FOR_LIVE_TRADING"
+
+
+def live_authorization_error(path: str) -> Optional[str]:
+    """Return why the written live-trading authorization is missing, or ``None``.
+
+    The third live gate: ``live = true`` and ``i_understand_live_risk = true``
+    are not enough - the owner's written authorization must exist as a file
+    and contain :data:`LIVE_AUTHORIZATION_MARKER`.
+    """
+    from pathlib import Path
+
+    if not path:
+        return (
+            "refusing to start: execution.live is true but no written owner "
+            "authorization is configured (set execution.live_authorization_file "
+            "to the authorization document)"
+        )
+    authorization = Path(path)
+    if not authorization.is_file():
+        return (
+            "refusing to start: execution.live is true but the written owner "
+            f"authorization file does not exist: {authorization}"
+        )
+    try:
+        content = authorization.read_text(encoding="utf-8")
+    except OSError as exc:
+        return (
+            "refusing to start: execution.live is true but the written owner "
+            f"authorization file cannot be read ({exc}): {authorization}"
+        )
+    if LIVE_AUTHORIZATION_MARKER not in content:
+        return (
+            "refusing to start: execution.live is true but the written owner "
+            f"authorization file does not contain {LIVE_AUTHORIZATION_MARKER}: "
+            f"{authorization}"
+        )
+    return None
+
+
 AUTOTRADE_HINT = (
     "AutoTrading is disabled by the client (retcode 10027). The MetaTrader 5 "
     "terminal refuses to execute orders while Algo Trading is off: open the "
@@ -177,12 +220,19 @@ class MT5ExecutionAdapter(ExecutionAdapter):
         """Connect to the terminal and enforce the safety guards."""
         execution = self.config.execution
 
-        # Guard 1: live trading needs an explicit acknowledgement.
+        # Guard 1: live trading is a triple gate - explicit acknowledgement
+        # in the config AND the owner's written authorization file.
         if execution.live and not execution.i_understand_live_risk:
             raise ExecutionGuardError(
                 "refusing to start: execution.live is true but "
                 "execution.i_understand_live_risk is not set in the config file"
             )
+        if execution.live:
+            authorization_error = live_authorization_error(
+                execution.live_authorization_file
+            )
+            if authorization_error:
+                raise ExecutionGuardError(authorization_error)
 
         self.client = self.client_factory(self.config)
         try:

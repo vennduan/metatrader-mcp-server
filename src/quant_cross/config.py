@@ -104,6 +104,10 @@ class ExecutionConfig:
     mode: str = "dryrun"
     live: bool = False
     i_understand_live_risk: bool = False
+    #: Path to the owner's written authorization for live trading. The third
+    #: gate: ``live = true`` needs BOTH the acknowledgement above AND this
+    #: file (it must exist and contain the authorization marker).
+    live_authorization_file: str = ""
     comment: str = "quant_cross"
     magic: int = 20251223
     deviation: int = 20
@@ -297,6 +301,7 @@ def _build_execution_config(raw: Dict[str, Any]) -> ExecutionConfig:
         mode=mode,
         live=bool(raw.get("live", False)),
         i_understand_live_risk=bool(raw.get("i_understand_live_risk", False)),
+        live_authorization_file=str(raw.get("live_authorization_file", "")),
         comment=str(raw.get("comment", "quant_cross")),
         magic=_as_int(raw.get("magic", 20251223), "[execution] magic"),
         deviation=_as_int(raw.get("deviation", 20), "[execution] deviation"),

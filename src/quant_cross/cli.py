@@ -25,7 +25,7 @@ from .config import AppConfig, load_config
 from .errors import ConfigError, ExecutionGuardError, LLMConfigurationError, QuantCrossError
 from .execution.base import ExecutionAdapter
 from .execution.dryrun import DryRunExecutionAdapter
-from .execution.mt5 import MT5ExecutionAdapter
+from .execution.mt5 import MT5ExecutionAdapter, live_authorization_error
 from .llm.base import LLMClient
 from .llm.mock import MockLLMClient
 from .llm.openai_compat import OpenAICompatibleClient
@@ -125,13 +125,20 @@ def _check_demo_guards(config: AppConfig, *, allow_unseasoned: bool = False) -> 
     if config.breaker.enabled:
         breaker.require_clear(context="demo trading")
 
-    # Live trading always needs its own explicit acknowledgement - the
-    # unseasoned override can never grant it.
+    # Live trading is a triple gate: the explicit acknowledgement AND the
+    # owner's written authorization file - the unseasoned override can never
+    # grant either of them.
     if config.execution.live and not config.execution.i_understand_live_risk:
         raise ExecutionGuardError(
             "refusing to start: execution.live is true but "
             "execution.i_understand_live_risk is not set in the config file"
         )
+    if config.execution.live:
+        authorization_error = live_authorization_error(
+            config.execution.live_authorization_file
+        )
+        if authorization_error:
+            raise ExecutionGuardError(authorization_error)
 
     gate = config.demo_gate
     report = collect_stats(gate.stats_dir)

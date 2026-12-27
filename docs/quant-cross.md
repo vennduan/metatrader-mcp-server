@@ -240,6 +240,7 @@ them (see `configs/quant_cross.env.example`).
 | `[execution] mode` | `dryrun` | `dryrun` or `demo` |
 | `[execution] live` | `false` | extra acknowledgement for live trading |
 | `[execution] i_understand_live_risk` | `false` | **second** acknowledgement |
+| `[execution] live_authorization_file` | `""` | **third** gate: path to the owner's written authorization (must contain `AUTHORIZED_FOR_LIVE_TRADING`) |
 | `[execution] magic` / `comment` / `deviation` | - | order metadata |
 | `[execution] login_env` / `password_env` / `server_env` / `path_env` | `LOGIN` / `PASSWORD` / `SERVER` / `MT5_PATH` | names of the MT5 credential env vars |
 | `[pricing] price_series` | `{}` | optional price series for the dry-run (one step per round) |
@@ -309,7 +310,7 @@ git ignored).
 |-------|------|
 | demo account | on start the adapter reads the account info. Only `ACCOUNT_TRADE_MODE_DEMO` (**0**) is accepted. `ACCOUNT_TRADE_MODE_CONTEST` (1) and `ACCOUNT_TRADE_MODE_REAL` (2) are refused, each with its own message. |
 | same account | the login of the connected account must match the login the credentials belong to. A terminal that is already logged into another account is refused. |
-| live double confirmation | `live = true` additionally requires `i_understand_live_risk = true` **in the config file**. One without the other refuses to start. |
+| live triple gate | `live = true` requires BOTH `i_understand_live_risk = true` **in the config file** AND `live_authorization_file` pointing at the owner's written authorization (an existing file containing `AUTHORIZED_FOR_LIVE_TRADING`). Any one missing refuses to start. |
 
 Plus the **demo gate** (§8): a demo environment may only start after the
 dry-run history satisfies the configured thresholds.
@@ -420,7 +421,7 @@ What the override does - and what it does **not** do:
 | scope | only `execution.mode = "demo"`; in dry-run the flag is ignored (a note is printed) |
 | start-up | a loud `WARNING: THE DEMO GATE WAS OVERRIDDEN ...` on stderr |
 | log | the run log starts with a `kind = "guard"` record carrying `demo_gate_overridden = true` plus the signal count and the week coverage that was measured at that moment; every round record repeats `demo_gate_overridden` and the same numbers |
-| live trading | **never** bypassed: `live = true` without `i_understand_live_risk = true` is refused, and live trading additionally refuses to start on an unseasoned override |
+| live trading | **never** bypassed: `live = true` without `i_understand_live_risk = true` and the written authorization file is refused, and live trading additionally refuses to start on an unseasoned override |
 | breaker | the monthly drawdown breaker is not affected by the override |
 
 The override does not cancel the gate, it turns a hard refusal into an
@@ -461,7 +462,8 @@ The same report feeds the demo gate.
 * Phase 1 is **dry-run only**: the `dryrun` adapter records what it *would*
   have sent and never opens a socket to a broker.
 * The `mt5` adapter refuses to start on a non-demo account and requires the
-  `i_understand_live_risk` acknowledgement for live trading.
+  `i_understand_live_risk` acknowledgement **and** the owner's written
+  authorization file for live trading (triple gate).
 * The model output is untrusted input. It is validated against a strict
   schema, cross validated against a second model, and it never influences
   the position size.

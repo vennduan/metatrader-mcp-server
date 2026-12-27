@@ -70,12 +70,42 @@ def test_the_override_never_grants_live_trading(config_dict):
     assert "i_understand_live_risk" in str(excinfo.value)
 
 
-def test_live_trading_cannot_use_the_override(config_dict):
-    # live with the acknowledgement still needs a seasoned dry-run history
-    config = _demo_config(config_dict, live=True, i_understand_live_risk=True)
+def test_live_trading_cannot_use_the_override(config_dict, tmp_path):
+    # live with the acknowledgement and the written authorization still needs
+    # a seasoned dry-run history
+    authorization = tmp_path / "live_authorization.txt"
+    authorization.write_text("AUTHORIZED_FOR_LIVE_TRADING - owner", encoding="utf-8")
+    config = _demo_config(
+        config_dict,
+        live=True,
+        i_understand_live_risk=True,
+        live_authorization_file=str(authorization),
+    )
     with pytest.raises(ExecutionGuardError) as excinfo:
         _check_demo_guards(config, allow_unseasoned=True)
     assert "live trading cannot be overridden" in str(excinfo.value)
+
+
+def test_live_plus_acknowledgement_without_written_authorization_is_refused(config_dict):
+    # second gate alone is not enough: the written authorization is required
+    config = _demo_config(config_dict, live=True, i_understand_live_risk=True)
+    with pytest.raises(ExecutionGuardError) as excinfo:
+        _check_demo_guards(config, allow_unseasoned=True)
+    assert "written owner authorization" in str(excinfo.value)
+
+
+def test_live_with_an_authorization_file_missing_the_marker_is_refused(config_dict, tmp_path):
+    authorization = tmp_path / "live_authorization.txt"
+    authorization.write_text("please let me trade live", encoding="utf-8")
+    config = _demo_config(
+        config_dict,
+        live=True,
+        i_understand_live_risk=True,
+        live_authorization_file=str(authorization),
+    )
+    with pytest.raises(ExecutionGuardError) as excinfo:
+        _check_demo_guards(config)
+    assert "AUTHORIZED_FOR_LIVE_TRADING" in str(excinfo.value)
 
 
 def test_the_guard_record_is_the_first_line_of_the_log(tmp_path, capsys, config_dict):

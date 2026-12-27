@@ -67,6 +67,9 @@ reviewer = "gpt"
 mode = "dryrun"
 live = false
 i_understand_live_risk = false
+# Third live gate: path to the owner's written authorization file (must
+# contain the marker AUTHORIZED_FOR_LIVE_TRADING). Required whenever live = true.
+live_authorization_file = ""
 comment = "quant_cross"
 magic = 20251223
 deviation = 20
